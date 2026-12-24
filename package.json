@@ -1,0 +1,13 @@
+{
+  "name": "landbench",
+  "version": "0.1.0",
+  "description": "Models write the flight software. The sim flies it to the tower.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "bench": "node bin/bench.js"
+  }
+}

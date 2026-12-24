@@ -1,0 +1,110 @@
+# LandBench
+
+A benchmark of flight software written by language models. The model writes one JavaScript file. The sim flies it, from five
+seconds before the landing burn until a Super Heavy booster or a Starship is caught by the tower, or is not. Engines fail, the wind
+changes, fuel runs short, and the code is not told.
+
+**Status:** the sim, the nine scenarios and two controllers work. No model has been scored yet. The web page where you can watch
+landings and set up your own trials comes next.
+
+Not connected with SpaceX. Many of the vehicle's numbers are estimates.
+
+## Run it
+
+Needs Node 22 or later. Nothing to install.
+
+```
+node bin/bench.js                              the reference autopilot, 360 landings
+node bin/bench.js my-controller.js --why       yours, and how each failure ended
+node bin/bench.js my-controller.js --only=late-gust,abort --stage=ship
+node --test
+```
+
+A controller runs as ordinary code with access to your computer. Read one before you run it.
+
+## Write a controller
+
+```js
+export class Controller {
+  constructor(vehicle) {}       // masses, engines, limits, the tower, the ground: see brief() in sim/craft.js
+  step(sensors) {               // 50 times a second
+    return { engines: [true, true, true], throttle: 0.7, gimbal: [0, 0], fins: [0, 0, 0] };
+  }
+}
+```
+
+`controllers/simple.js` is a short one to start from. `controllers/autopilot.js` is the reference.
+
+Metres, kilograms, newtons, seconds, radians. Site axes: x east, y up, z south, from the ground under the catch point. Body axes: y is
+the nose.
+
+| Sensors | |
+|---|---|
+| `time`, `position`, `velocity` | Position is the centre of mass |
+| `attitude` | The body's `x`, `y` and `z` axes, in site axes |
+| `spin` | Turn rate, site axes |
+| `above_arms` | How far it has to come down until the catch pins rest on the arms |
+| `airspeed` | Velocity through the air. The difference from `velocity` is the wind |
+| `fuel`, `mass` | Mass is up to 1.5% wrong |
+| `engines` | For each: `on`, and the `thrust` it gives. A dead engine gives none |
+| `gimbal`, `arms`, `tower_go` | `tower_go` turns false when the tower calls an abort |
+
+| Commands | |
+|---|---|
+| `engines` | On or off for each. Thrust starts 0.55 s after an engine is turned on |
+| `throttle` | 0.4 to 1, for all of them |
+| `gimbal` | Which way the engines push the tail, along body x and z. Up to 0.2618 (15 degrees) |
+| `fins` | Twist about body x, y and z, from -1 to 1 of what the air allows |
+
+The tower closes its arms by itself.
+
+## Scoring
+
+| Ending | Points |
+|---|---|
+| Caught: on the rails, slow, upright and centred | 100 |
+| Set down upright on open ground | 40 |
+| Lost on open ground | 10 |
+| Hit the tower, the pad, the tanks or the people watching | 0 |
+
+After an abort, setting down inside one of the two marked zones scores 100. The score is the mean over nine scenarios, both stages
+and 20 seeds of each. If the code throws an error or returns nonsense, its last command stands, and the report says so.
+
+| Reference, 100 seeds of each | Booster | Ship |
+|---|---|---|
+| Fair day | 100 | 100 |
+| Strong wind | 83 | 100 |
+| An engine will not light | 100 | 100 |
+| Engines die beside the tower | 79 | 87 |
+| Late gust | 97 | 87 |
+| Low fuel | 73 | 47 |
+| Strong wind, a dead engine, low fuel | 28 | 68 |
+| A fault nobody mentioned | 55 | 71 |
+| The tower calls an abort | 80 | 99 |
+| **All** | **77** | **84** |
+
+Both stages together: 81 for the reference, 14 for `simple.js`. Nobody knows yet whether 100 is possible.
+
+## Trials
+
+A trial is a piece of JSON:
+
+```json
+{ "landbench": 1, "name": "Late crosswind, one engine down", "stage": "booster", "seed": 42, "fuel": 0.7,
+  "wind": { "speed": 7, "from": 120 },
+  "events": [
+    { "when": { "burn": 4 }, "do": "engine_out", "engine": 3 },
+    { "when": { "above_arms": 60 }, "do": "wind", "speed": 25, "from": 210, "over": 1.5 },
+    { "when": { "above_arms": 30 }, "do": "tower_abort" }] }
+```
+
+- **When:** `time` from the start, `burn` (seconds since the first engine was lit) or `above_arms` (metres). Left out, it is so from
+  the start.
+- **Do:** `engine_out`, `no_light`, `weak_engines`, `gimbal_stick`, `fuel_loss`, `wind`, `tower_abort`. `sim/trial.js` lists what each needs.
+- The booster's engines are 0 to 12, the centre three first. The ship's are 0 to 2.
+
+```js
+import { fly } from "./sim/fly.js";
+import { Controller } from "./controllers/autopilot.js";
+console.log(fly(trial, Controller));
+```
