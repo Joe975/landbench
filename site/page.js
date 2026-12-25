@@ -11,7 +11,7 @@ const NAMES = { engine_out: (l) => `Engine${l.length > 1 ? "s" : ""} ${names(l)}
 
 const START = (D) => {
   const title = Object.fromEntries(D.scenarios.map((s) => [s.id, s.title])), name = Object.fromEntries(D.entries.map((e) => [e.id, e.name]));
-  const models = D.entries.slice().sort((a, b) => b.score - a.score);
+  const models = D.entries.slice().sort((a, b) => b.score - a.score || b.ends.caught - a.ends.caught);
   /** Who to show beside a model: the leader, or for the leader the runner-up. */
   const rival = (id) => (models.find((e) => e.id !== id) ?? models[0]).id;
 
