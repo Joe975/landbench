@@ -1,23 +1,24 @@
 #!/usr/bin/env node
 // Let one model write a controller: a first try, then practice rounds, then the score on landings it has not seen.
-//   node bin/model.js --model=claude-haiku-5-5 --out=folder [--effort=high] [--rounds=10] [--cap=1] [--each=5] [--salt-file=official.txt]
+//   node bin/model.js --model=claude-haiku-5-5 --out=folder [--effort=high] [--rounds=10] [--cap=1] [--each=10] [--salt-file=official.txt]
 // Costs money. --cap stops it before the next reply once that many dollars are spent. Everything is saved in the folder as it goes.
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { flyContained } from "./contain.js";
-import { SYSTEM, FIRST, NO_CODE, PRACTICE, report, codeIn } from "./brief.js";
+import { SYSTEM, FIRST, NO_CODE, report, codeIn } from "./brief.js";
 import { talk } from "./providers.js";
 import { trials } from "../scenarios/v1.js";
+import { told } from "../scenarios/told.js";
 
 const options = Object.fromEntries(process.argv.slice(2).map((arg) => arg.match(/^--([a-z-]+)=(.*)$/).slice(1)));
-const { model, out, effort = "high" } = options, rounds = Number(options.rounds ?? 10), cap = Number(options.cap ?? 1), each = Number(options.each ?? 5);
+const { model, out, effort = "high" } = options, rounds = Number(options.rounds ?? 10), cap = Number(options.cap ?? 1), each = Number(options.each ?? 10);
 if (!model || !out) throw new Error("Give --model and --out");
 if (existsSync(join(out, "run.json"))) throw new Error(`${out} already holds a run`);
 mkdirSync(out, { recursive: true });
 const salt = options["salt-file"] ? readFileSync(options["salt-file"], "utf8").trim() : "trial-run";
 
 const mean = (list) => list.reduce((sum, f) => sum + f.result.points, 0) / list.length;
-const practice = trials({ each, salt: "practice" }).filter(({ scenario }) => PRACTICE.includes(scenario)), hidden = trials({ salt });
+const practice = told({ each }), hidden = trials({ salt });
 const flown = async (set, code, tape) => {
   const results = await flyContained(set.map((f) => f.trial), code, { groups: 8, tape });
   return set.map((f, i) => ({ ...f, result: results[i] }));

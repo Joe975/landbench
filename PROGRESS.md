@@ -21,11 +21,11 @@
   | 30 km/h gust, 1 s before landing | 100 | 100 | 100 | 3 |
 
   The gust changed no result: at 1 s the stage is about 1 m above the arms (the simple ship, 7 m). At 60 km/h it cost the autopilot 1 of 200.
+  So Joe agreed a bigger one: 90 km/h from 5 m above the arms. The autopilot catches all 200, the simple controller 15 of 100 boosters and no ships.
+- `scenarios/told.js`: the three trials a model is told about and practises on. It is scored on the nine.
 
 ## Next
 
-- [ ] Joe's change to the bench: tell the model everything, name three trials (ideal, one centre ring engine out, a 30 km/h gust from 1 s
-  before landing). To agree first: whether they replace the nine scenarios, and whether the gust should be harder.
 - [ ] Agree the mock-up of the results page: webcast look, and a fault desk with a tappable engine cluster and a vertical timeline.
 - [ ] Settle the catch limits, then the full set of models, three runs each. OpenAI and Gemini need adding to `bin/providers.js`.
 - [ ] The site: the table, the trial builder, the Godot scene playing tapes, Copy trial, Copy link, Submit.

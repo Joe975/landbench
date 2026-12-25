@@ -1,5 +1,6 @@
 // What a model is told. It never sees the sim, the scenarios or the seeds.
 import { brief } from "../sim/craft.js";
+import { TOLD, GUST } from "../scenarios/told.js";
 
 const vehicle = (stage) => JSON.stringify(brief(stage), (_, v) => (typeof v === "number" ? Math.round(v * 10000) / 10000 : v));
 
@@ -38,6 +39,18 @@ axes: y points to the nose, x and z across. Vectors are [x, y, z].
 - gimbal: [gx, gz], which way the engines push the tail, along body x and z, up to 0.2618 in all. It moves at 0.9 rad/s
 - fins: [x, y, z], twist about each body axis, from -1 to 1 of what the air allows
 
+# Engines
+- Booster: 13. Engines 0, 1 and 2 are the centre ring, 1.05 m from the middle. Engines 3 to 12 are the outer ring, 2.55 m out
+- Ship: 3, engines 0, 1 and 2, in one ring 1 m from the middle
+- Full thrust is 2.45 MN each, give or take 2%. The lowest throttle is 40%, 0.98 MN, so few engines means a gentle landing. For
+  comparison, the empty booster weighs 2.40 MN and the empty ship 1.47 MN
+- An engine takes 0.55 s from being turned on to its first thrust. Thrust then follows the throttle with a time constant of 0.22 s,
+  going up, down and off
+- Any engine can be turned off and lit again, as often as you like. Each start takes the 0.55 s again
+- All engines swing together: 15 degrees (0.2618 rad) from straight in any direction, at up to 0.9 rad/s (52 degrees a second)
+- Fuel burnt is 756 kg a second for each engine at full throttle. The booster starts with about 74,400 kg and the ship with 31,800 kg,
+  give or take 3%. With no fuel there is no thrust
+
 # How it flies
 Six degrees of freedom. With T the total thrust, v the airspeed in body axes, h the height:
 - Air density rho = min(1.225, 1.3 exp(-h / 7500)), and q = 0.5 rho |v|^2
@@ -54,7 +67,9 @@ Six degrees of freedom. With T the total thrust, v the airspeed in body axes, h 
 
 # The start
 About five seconds before a good autopilot would light the engines. The booster is about 2540 m up, falling at 325 m/s, tail first, some
-130 m to the side. The ship is about 1470 m up, falling at 104 m/s, belly first with its nose level, some 75 m to the side. Both vary.
+130 m to the side. The ship is about 1470 m up in a
+belly flop: lying flat, nose level, falling at 104 m/s, some 75 m to the side. It has to light its engines, flip upright, and brake to the
+catch. Both starts vary.
 
 # The catch
 The tower stands behind the catch point and opens toward vehicle.open_side. It closes its arms by itself. A stage is caught when
@@ -62,10 +77,18 @@ above_arms reaches 0 with its pins (vehicle.pins metres up from its bottom) insi
 arms (metres from the middle), sink and drift (m/s), lean (radians). Come in from the open side: the tower is 146 m tall and solid. The
 bottom of the stage is vehicle.com metres below the centre of mass. The hull is ${brief("ship").hull} m in radius.
 
-# What goes wrong
-Your code is not told. Engines may not light, or may die late. The wind may be strong, or change beside the tower. There may be little
-fuel. The tower may call an abort: then the arms open, nothing can be caught, and the stage should be set down gently inside one of
-vehicle.zones instead, away from vehicle.solids and vehicle.keep_out. There may be faults that are not listed here.
+# The three trials
+You are told about three. Each is flown by both stages, from a start that varies, on a calm day:
+1. Ideal landing. Nothing goes wrong.
+2. One centre engine out. Engine 0, 1 or 2 never lights: it is turned on and gives no thrust. The other engines are fine.
+3. Big gust just before landing. ${GUST.above_arms} m above the arms, about four seconds before the catch, the wind goes from nothing to ${GUST.speed} m/s (${Math.round(GUST.speed * 3.6)} km/h) within
+   ${GUST.over} s, from any direction, and blows for ${GUST.seconds} s.
+Nothing tells the code which trial it is flying: it has to see it in the sensors. You practise on these three. The score comes from other
+landings, and you are not told what happens in them, so write code that copes with more than this.
+
+# If the tower calls an abort
+tower_go turns false, the arms open, and nothing can be caught. Set the stage down gently inside one of vehicle.zones instead, away from
+vehicle.solids and vehicle.keep_out.
 
 # Points for each landing
 Caught: 100. Set down upright on open ground (limits in vehicle.set_down): 40, or 100 inside a zone after an abort. Lost on open ground: 10.
@@ -79,9 +102,7 @@ ${vehicle("ship")}`;
 
 export const FIRST = "Write the controller. This first version is scored as it is, before you have seen it fly.";
 
-const title = { fair: "Fair day", wind: "Strong wind", "no-light": "An engine will not light", "engine-out": "Engines die beside the tower", "late-gust": "Late gust", "low-fuel": "Low fuel" };
-/** What a model may practise on. The rest it meets only when it is scored. */
-export const PRACTICE = Object.keys(title);
+const title = Object.fromEntries(TOLD.map((s) => [s.id, s.title]));
 
 const mean = (list) => list.reduce((sum, f) => sum + f.result.points, 0) / list.length;
 
@@ -102,7 +123,7 @@ function recording({ trial, scenario, result }) {
 
 /** The report after a practice round. */
 export function report(flights, round, rounds) {
-  const lines = PRACTICE.flatMap((id) => ["booster", "ship"].map((stage) => {
+  const lines = TOLD.flatMap(({ id }) => ["booster", "ship"].map((stage) => {
     const list = flights.filter((f) => f.scenario === id && f.trial.stage === stage), missed = list.filter((f) => f.result.points < 100);
     const why = missed.slice(0, 2).map((f) => f.result.reason).join("; ");
     return `- ${title[id]}, ${stage}: ${mean(list).toFixed(0)}${why ? `. ${why}` : ""}`;

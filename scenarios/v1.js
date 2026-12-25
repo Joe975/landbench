@@ -53,8 +53,8 @@ function tidy(value) {
 }
 
 /** Every trial of the bench: `each` of them per scenario and stage. `salt` picks the set; the official one is kept private. */
-export function trials({ each = 20, salt = "practice" } = {}) {
-  return SCENARIOS.flatMap(({ id, title, make }) => STAGES.flatMap((stage) => Array.from({ length: each }, (_, i) => {
+export function trials({ each = 20, salt = "practice", scenarios = SCENARIOS } = {}) {
+  return scenarios.flatMap(({ id, title, make }) => STAGES.flatMap((stage) => Array.from({ length: each }, (_, i) => {
     const r = stream(i, `${salt}/${id}/${stage}`);
     const seed = r.whole(4294967296);
     return { scenario: id, trial: { landbench: 1, name: title, stage, seed, ...tidy(make(r, stage, i)) } };

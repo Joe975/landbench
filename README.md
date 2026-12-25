@@ -30,8 +30,10 @@ pnpm install
 node bin/model.js --model=claude-haiku-5-5 --out=runs/haiku --cap=1
 ```
 
-The model gets the brief in `bin/brief.js` and writes a first version. It then has ten practice rounds on six of the nine scenarios, each with
-scores and flight recordings. The version that does best in practice is scored on landings it has not seen. This spends money on your
+The model gets the brief in `bin/brief.js` and writes a first version. The brief covers the vehicle, its engines
+and the physics, and names three trials: an ideal landing, one centre engine out, and a big gust just before landing. The model has ten
+practice rounds on those, each with scores and flight recordings. The version that does best in practice is scored on the nine scenarios,
+which it is not told about. This spends money on your
 `ANTHROPIC_API_KEY` (from the environment or `~/.config/llm.env`); `--cap` stops it, in dollars, before the next reply.
 
 ## Write a controller
