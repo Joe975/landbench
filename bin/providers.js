@@ -122,8 +122,8 @@ export function gemini(model, system, effort, price, { send = call, secret = key
 
 /** A model on this computer, behind any server that speaks OpenAI's chat completions (LANDBENCH_LOCAL, else port 1234). A reply may fill what is left
  * of its context, and is sampled as the model's own page says. Its thinking is not sent back, because the context could not hold it. Once the conversation itself is too long, the reply says so. */
-export function local(model, system, effort, price, { send = call, url = process.env.LANDBENCH_LOCAL ?? "http://127.0.0.1:1234/v1" } = {}) {
-  const messages = [{ role: "system", content: system }];
+export function local(model, system, effort, price, { history = [], send = call, url = process.env.LANDBENCH_LOCAL ?? "http://127.0.0.1:1234/v1" } = {}) {
+  const messages = [{ role: "system", content: system }, ...history.flatMap(({ asked, reply }) => [{ role: "user", content: asked }, { role: "assistant", content: reply }])];
   return async (text) => {
     messages.push({ role: "user", content: text });
     const { status, text: stream } = await send("POST", `${url}/chat/completions`, {}, { model, messages, ...price.sampling, reasoning_effort: effort, stream: true, stream_options: { include_usage: true } });
@@ -140,9 +140,12 @@ export function local(model, system, effort, price, { send = call, url = process
   };
 }
 
-/** A conversation: a function that sends a message and returns the reply. */
-export function talk(model, system, effort) {
+/** A conversation: a function that sends a message and returns the reply. `history` is what was said before a stop. */
+export function talk(model, system, effort, history = []) {
   const price = PRICES[model];
   if (!price) throw new Error(`No price is known for ${model}. Known: ${Object.keys(PRICES).join(", ")}`);
-  return { anthropic, openai, gemini, local }[price.provider](model, system, effort, price);
+  // The others need their thinking back as it came, and it is not saved.
+  if (history.length && price.provider !== "local") throw new Error("Only a local model's run can be carried on");
+  if (price.provider === "local") return local(model, system, effort, price, { history });
+  return { anthropic, openai, gemini }[price.provider](model, system, effort, price);
 }

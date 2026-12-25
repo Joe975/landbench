@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cost, openai, gemini, local } from "../bin/providers.js";
+import { sofar } from "../bin/rounds.js";
+import { cost, openai, gemini, local, talk } from "../bin/providers.js";
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 /** A provider that answers from a list and remembers what it was sent. */
@@ -50,6 +51,17 @@ test("a local model: the thinking is left out, a cut reply is called cut, and a 
   assert.deepEqual(sent[1].body.messages, [{ role: "system", content: "system" }, { role: "user", content: "first" }, { role: "assistant", content: "code" }, { role: "user", content: "second" }]);
   assert.equal(sent[0].body.reasoning_effort, "high");
   await assert.rejects(say("fourth"), /did not finish/);
+});
+
+test("a stopped local run carries on with the same conversation it would have had", async () => {
+  const ok = (content) => ({ status: 200, text: `data: ${JSON.stringify({ model: "m", choices: [{ delta: { content }, finish_reason: "stop" }] })}` });
+  const whole = fake(ok("one"), ok("two"), ok("three")), a = local("qwen4-35b-a3b", "system", "high", {}, { send: whole.send, url: "u" });
+  for (const text of ["q0", "q1", "q2"]) await a(text);
+  const files = { "0-asked.md": "q0", "0-reply.md": "one", "1-asked.md": "q1", "1-reply.md": "two", "2-asked.md": "q2" };
+  const { history, message } = sofar([{ turn: 0 }, { turn: 1 }], (name) => files[name]), rest = fake(ok("three"));
+  assert.equal((await local("qwen4-35b-a3b", "system", "high", {}, { history, send: rest.send, url: "u" })(message)).text, "three");
+  assert.deepEqual(rest.sent[0], whole.sent[2]);
+  assert.throws(() => talk("claude-opus-5-6", "system", "high", history), /Only a local/);
 });
 
 test("a request the provider turns down stops the run", async () => {

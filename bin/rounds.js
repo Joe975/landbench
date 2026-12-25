@@ -6,5 +6,8 @@ export function versions(turns) {
   return { first: tried[0] ?? null, best: tried.reduce((a, b) => (a && a.practice >= b.practice ? a : b), null) };
 }
 
+/** A run that was stopped, from its saved files: what has been said so far, and the message that had no answer yet. */
+export const sofar = (turns, read) => ({ history: turns.map(({ turn }) => ({ asked: read(`${turn}-asked.md`), reply: read(`${turn}-reply.md`) })), message: read(`${turns.length}-asked.md`) });
+
 /** Nothing is left to gain: no later version could replace this one. */
 export const settled = (turns) => (versions(turns).best?.practice ?? 0) >= 100;
