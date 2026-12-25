@@ -39,6 +39,7 @@
   | GPT-6 Luna | 34.7 | 23.8, 60.3, 20.0 | 4.5 | 122 | $0.12 |
   | Claude Haiku 5.5 | 34.0 | 17.3, 59.9, 24.7 | 3.4 | 101 | $1.11 |
   | Simple controller | 14.2 | | | 51 | |
+  | Qwen4 35B (local) | 8.4 | 9.1, 9.7, 6.3 | 5.2 | 5 | |
 
   Neon and Opus are 1.1 apart and their runs overlap, so three runs do not settle which is better. The same goes for Astra and Hydrogen, and for
   Luna and Haiku, whose runs differ by 40 points. Opus and Sonnet are the only ones whose first try flies: the others get there in practice.
@@ -47,6 +48,7 @@
 - **Local models** (`provider: "local"` in `bin/providers.js`): Qwen4 35B, Muse Glimmer 1.5 and Qwen3.8 Flash Next, asked for by Joe. Text only,
   131,072 tokens of context for everything, high effort, each model's own sampling settings. Their earlier thinking is not sent back, for want of room.
   Running since 25 December 2026. They go on the site once each has three runs.
+  Qwen4 35B caught 14 of 1,080, all in its third run. It seldom brakes in time, and practice did not help. Four of its 33 replies ran out of room before the code was whole.
 
 ## Next
 

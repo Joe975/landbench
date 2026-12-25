@@ -104,7 +104,7 @@ const START = (D) => {
     feeds[0].id = id; feeds[1].id = rival(id);
     now = 0; $("replay").scrollIntoView({ behavior: still ? "auto" : "smooth" }); swapped();
   });
-  mark(); $("local").hidden = models.every((e) => avg(e, (r) => r.dollars));
+  mark(); const local = models.filter((e) => !avg(e, (r) => r.dollars)).map((e) => e.name); if (local.length) $("local").textContent = ` ${local.join(" and ")} ran on one graphics card, compressed to fit it and with less room to think, so the full model${local.length > 1 ? "s" : ""} could score higher.`;
   const dot = (o, r, k, n, w) => { const [x, y] = on(r, (TAU * (k + 0.5)) / n).split(","); return o === "caught" ? `<circle cx="${x}" cy="${y}" r="${w}" fill="#fff"/>` : o === "down" ? `<circle cx="${x}" cy="${y}" r="${w}" fill="#5cc8ff"/>` : `<circle cx="${x}" cy="${y}" r="${w - 0.5}" fill="none" stroke="#ff7a45" stroke-width="1"/>`; };
   const rank = { caught: 0, down: 1, lost: 2, struck: 3 };
   const face = (v, inside) => `<circle cx="60" cy="60" r="55" fill="#152125"/><path d="${gauge(56)}" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="3.5"/><path d="${gauge(56)}" fill="none" stroke="#fff" stroke-width="3.5" pathLength="100" stroke-dasharray="${v} 200"/>${inside}<text class="score" x="60" y="${inside ? 69 : 72}">${v.toFixed(0)}</text>`;
