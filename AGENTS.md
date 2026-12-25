@@ -9,4 +9,5 @@ Read PROGRESS.md, DESIGN.md and IMPLEMENTATION.md, then `git log --oneline -20`.
 - No dependencies in `sim/` and `controllers/`, and nothing that only Node has.
 - Code a model wrote runs only through `bin/contain.js`. Never import it, and never use `--trust` on it.
 - `bin/model.js` spends money. Ask Joe before running a model he has not agreed to.
+- A push to `main` updates the public site. After a new run or a change to the sim, run `bin/results.js` first.
 - The official salt and raw runs are kept outside the repo. Never commit them.

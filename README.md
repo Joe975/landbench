@@ -4,8 +4,9 @@ A benchmark of flight software written by language models. The model writes one 
 seconds before the landing burn until a Super Heavy booster or a Starship is caught by the tower, or is not. Engines fail, the wind
 changes, fuel runs short, and the code is not told.
 
-**Status:** the sim, the nine scenarios and two controllers work. No model has been scored yet. The web page where you can watch
-landings and set up your own trials comes next.
+**See the scores and watch the landings: https://joe975.github.io/landbench/**
+
+**Status:** early results, one run for each model. How exact a catch has to be is still an estimate, so scores may change.
 
 Not connected with SpaceX. Many of the vehicle's numbers are estimates.
 
@@ -122,3 +123,8 @@ import { fly } from "./sim/fly.js";
 import { Controller } from "./controllers/autopilot.js";
 console.log(fly(trial, Controller));
 ```
+
+## The site
+
+`site/` is the page. `node bin/results.js --salt-file=official.txt run-folder...` writes its data from saved runs. Every push to `main` puts
+it live. To see it here: `mkdir -p out && cp -r site sim controllers out/ && mv out/sim out/controllers out/site/`, then serve `out/site`.

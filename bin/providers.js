@@ -16,6 +16,7 @@ function key(name, file = join(homedir(), ".config", "llm.env")) {
 const PRICES = {
   "claude-haiku-5-5": { provider: "anthropic", most: 128000, input: 0.1, output: 0.5, read: 0.1, long: { over: 100000, input: 0.5, output: 2.5 } },
   "claude-sonnet-5-6": { provider: "anthropic", most: 128000, input: 2, output: 10, read: 0.05 },
+  "claude-opus-5-6": { provider: "anthropic", most: 128000, input: 4, output: 20, read: 0.05 },
 };
 
 export function anthropicCost(model, usage) {

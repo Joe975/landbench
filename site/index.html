@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LandBench: models write the code, a simulator lands the rocket</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="A benchmark of rocket landing code written by language models. See the scores, watch each model's code fly, and set up faults of your own.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Share+Tech&display=swap">
+<link rel="stylesheet" href="look.css">
+</head><body>
+<header><b>LandBench</b><p>Language models write the landing code. A simulator flies it.</p>
+<nav aria-label="Sections"><a href="#leaders">Leaderboard</a><a href="#replay">Watch</a><a href="#scores">By scenario</a><a href="#trails">Every landing</a></nav></header>
+<main>
+<section id="leaders" class="wrap"><h1 id="head">Loading the results</h1>
+  <p class="lead">Each model is told how the vehicle works and shown three trials. Then its code flies 360 landings it was not told about. A catch is worth 100 points.</p>
+  <table id="lead"></table>
+</section>
+<section id="replay" aria-label="Replay of one landing">
+  <div id="show"><div id="stage">
+    <div class="feed" id="f0"><canvas></canvas><select aria-label="Left feed"></select><div class="call" aria-live="polite"></div></div>
+    <div class="feed" id="f1"><canvas></canvas><select aria-label="Right feed"></select><div class="call" aria-live="polite"></div></div>
+    <div id="over">
+      <div class="pod" id="p0"></div>
+      <div id="mid"><svg id="arc" viewBox="-330 0 660 84" aria-hidden="true"></svg><div id="clock"><small>T+</small><span></span></div><div id="sub"></div></div>
+      <div class="pod" id="p1"></div>
+    </div>
+  </div>
+  <aside id="desk" aria-label="Set what goes wrong">
+    <div class="row"><div id="d-stage" class="two" role="group" aria-label="Stage"><button data-s="booster">Booster</button><button data-s="ship">Ship</button></div></div>
+    <div id="d-now"><svg id="d-cluster" viewBox="0 0 120 120" role="group" aria-label="Engines"></svg><div><h2 id="d-title"></h2><p id="d-help"></p></div></div>
+    <div id="d-more"></div>
+    <div id="d-start"><label>Wind <output id="d-wind-n"></output><input id="d-wind" type="range" min="0" max="72"></label><label>Fuel <output id="d-fuel-n"></output><input id="d-fuel" type="range" min="35" max="120"></label></div>
+    <div id="d-line"><div id="d-rail"></div><div id="d-chips"></div></div>
+    <p id="d-out" aria-live="polite"></p>
+  </aside>
+  <div id="under">
+  <div id="ctl"><button id="play">Pause</button><button id="rate" aria-label="Playback speed">1x</button><input id="time" type="range" min="0" step="0.05" aria-label="Time"><select id="pick" aria-label="Landing"></select></div>
+  <p id="what"></p>
+  </div></div>
+</section>
+<section id="scores" class="wrap"><h2>Where the points came from</h2>
+  <p class="lead">Each dot is one landing: 20 booster landings on the outer ring, 20 ship landings on the inner ring. The number is the average points out of 100.</p>
+  <div class="key"><span class="k c">Caught, 100</span><span class="k d">Set down on open ground, 40 (100 in a zone after an abort)</span><span class="k x">Lost 10, or hit something 0</span></div>
+  <div id="board"></div><div id="practice"></div>
+  <details><summary>The same scores as a table</summary><div class="scroll"><table id="tab"></table></div></details>
+</section>
+<section id="trails" class="wrap"><h2>Every landing in one exposure</h2>
+  <p class="lead">The last 420 m of each path, seen from the side.</p>
+  <div class="bar"><div id="stages" role="group" aria-label="Stage"><button data-b="1" aria-pressed="true">Booster</button><button data-b="0" aria-pressed="false">Ship</button></div><select id="scn" aria-label="Scenario"></select></div>
+  <div class="key"><span class="k c">Caught</span><span class="k d">Set down on open ground</span><span class="k x">Lost, or hit something</span></div>
+  <div id="shots"></div>
+</section>
+</main>
+<footer class="wrap"><p>Early results, from 25 December 2026. Each model has had one run, and a second could score differently. How exact a catch has to be is our estimate: if that changes, so will every score.</p><p><a href="https://github.com/Joe975/landbench">The sim, the scenarios and the brief are on GitHub.</a> Not connected with SpaceX. Many of the vehicle's numbers are estimates.</p></footer>
+<div id="tip"></div>
+<script src="scene.js"></script><script type="module" src="page.js"></script>
+</body></html>
