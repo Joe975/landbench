@@ -11,7 +11,8 @@ import { flyContained } from "./contain.js";
 import { Controller as Autopilot } from "../controllers/autopilot.js";
 import { Controller as Simple } from "../controllers/simple.js";
 
-const NAMES = { "claude-haiku-5-5": "Claude Haiku 5.5", "claude-sonnet-5-6": "Claude Sonnet 5.6", "claude-opus-5-6": "Claude Opus 5.6" };
+const NAMES = { "claude-haiku-5-5": "Claude Haiku 5.5", "claude-sonnet-5-6": "Claude Sonnet 5.6", "claude-opus-5-6": "Claude Opus 5.6",
+  "gpt-6-luna": "GPT-6 Luna", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.3-astra": "GPT-6.3 Astra", "gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-4-neon": "Gemini 4 Neon" };
 const SHOWN = ["fair", "wind", "engine-out", "late-gust", "low-fuel", "abort"];
 
 /** The public landings that can be watched are picked from these. */
@@ -41,7 +42,7 @@ async function main(args) {
   const entries = [["autopilot", "Reference autopilot", Autopilot], ["simple", "Simple controller", Simple]].map(([id, name, C]) => ({ id, name, kind: "house", flights: own(hidden, C), shown: own(open, C) }));
   const pending = [];
   for (const run of runs) {
-    const file = join(run, "run.json"), info = existsSync(file) ? read(file) : { model: `claude-${basename(run).replace(/-[a-z]$/, "")}` }, name = NAMES[info.model] ?? info.model;
+    const file = join(run, "run.json"), id = basename(run).replace(/-[a-z]$/, ""), info = existsSync(file) ? read(file) : { model: NAMES[id] ? id : `claude-${id}` }, name = NAMES[info.model] ?? info.model;
     if (!info.final) { pending.push(name); continue; }
     const { first, final, turns } = info, results = await flyContained(open.map((f) => f.trial), readFileSync(join(run, `${final.turn}.js`), "utf8"), { groups: 6, tape: true });
     entries.push({

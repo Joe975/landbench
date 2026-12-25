@@ -24,15 +24,18 @@
   So Joe agreed a bigger one: 90 km/h from 5 m above the arms. The autopilot catches all 200, the simple controller 15 of 100 boosters and no ships.
 - `scenarios/told.js`: the three trials a model is told about and practises on. It is scored on the nine.
 
-- **First scores,** 25 December 2026, one run each, high effort, the official salt. Too few runs to publish as a ranking.
+- **First scores,** 25 December 2026, one run each, high effort, the official salt. Live as early results at https://joe975.github.io/landbench/ (Joe agreed).
 
   | | Score | First try | Booster | Ship | Caught | Cost |
   |---|---|---|---|---|---|---|
+  | Claude Opus 5.6 | 86.1 | 84.4 | 96.7 | 75.6 | 270 | $1.59 |
   | Reference autopilot | 83.3 | | 79.3 | 87.3 | 261 | |
   | Claude Sonnet 5.6 | 74.7 | 74.7 | 79.4 | 70.0 | 263 | $0.56 |
   | Simple controller | 14.2 | | 26.7 | 1.7 | 51 | |
   | Claude Haiku 5.5 | 8.0 | 2.4 | 1.3 | 14.7 | 0 | $0.94 |
 
+  Opus is the first to beat the autopilot. Its first version earned 98.3 in practice and its second 100. The second was caught less (270, from 283)
+  but hit the tower less too (13, from 48): short of fuel, it now leaves for open ground. The ship seldom gets there (low fuel 9.5, everything at once 31).
   Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on six scenarios for the booster and four for the ship.
   It loses its points on aborts (30 and 0), the booster losing two engines beside the tower (0), and the ship on low fuel (15).
   Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its cost cap.
@@ -41,12 +44,12 @@
 
 - [ ] Three told trials are too easy for a strong model: practice was perfect at once. Decide whether that is fine (the score is then a
   first try) or practice should be harder.
-- [ ] Agree the mock-up of the results page: webcast look, and a fault desk with a tappable engine cluster and a vertical timeline.
-- [ ] Settle the catch limits, then the full set of models, three runs each. OpenAI and Gemini need adding to `bin/providers.js`.
-- [ ] The site: the table, the trial builder, the Godot scene playing tapes, Copy trial, Copy link, Submit.
+- [ ] GPT-6 Luna, GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Hydrogen and Gemini 4 Neon: started 25 December 2026, one run each.
+- [ ] Settle the catch limits, then the full set of models, three runs each.
+- [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table, the landings and the fault desk are live.
 - [ ] The GitHub issue form, and the Action that checks a trial and flies every saved controller through it.
 - [ ] VR: the PC game opens trials and tapes. Then WebXR, measured on a Quest.
 
 ## To know
 
-- The catch limits in `sim/craft.js` are guesses, and they set how hard the bench is. Settle them before publishing scores.
+- The catch limits in `sim/craft.js` are guesses, and they set how hard the bench is. The site says so. If they change, fly every saved controller again.
