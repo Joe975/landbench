@@ -17,6 +17,7 @@ control, not at guessing what the sim likes.
 - **Two scores for each model:** a first try written without flying it, and a final version after ten practice rounds, scored on seeds
   it has not seen. The final one is the headline.
 - **The best version in practice is the final one,** not the last. A model that breaks its code in the tenth round is not marked down for it.
+  Practice ends early at 100 of 100, because no later version could replace that one.
 - **Three trials are told, nine are scored** (Joe, 25 December 2026). The model gets everything about the vehicle and the physics, and three named
   trials to practise on: an ideal landing, one centre engine out, a 90 km/h gust from 5 m above the arms. The nine scenarios are what it
   is scored on. The brief says there are others and not what they are. It does explain what to do when the tower calls an abort, because

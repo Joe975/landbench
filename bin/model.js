@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 // Let one model write a controller: a first try, then practice rounds, then the score on landings it has not seen.
 //   node bin/model.js --model=claude-haiku-5-5 --out=folder [--effort=high] [--rounds=10] [--cap=1] [--each=10] [--salt-file=official.txt]
+//   node bin/model.js --finish --out=folder [--salt-file=official.txt]      score a run that was cut short. Calls no model
 // Costs money. --cap stops it before the next reply once that many dollars are spent. Everything is saved in the folder as it goes.
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { flyContained } from "./contain.js";
 import { SYSTEM, FIRST, NO_CODE, report, codeIn } from "./brief.js";
 import { talk } from "./providers.js";
+import { versions, settled } from "./rounds.js";
 import { trials } from "../scenarios/v1.js";
 import { told } from "../scenarios/told.js";
 
-const options = Object.fromEntries(process.argv.slice(2).map((arg) => arg.match(/^--([a-z-]+)=(.*)$/).slice(1)));
+const options = Object.fromEntries(process.argv.slice(2).map((arg) => arg.match(/^--([a-z-]+)(?:=(.*))?$/).slice(1)));
 const { model, out, effort = "high" } = options, rounds = Number(options.rounds ?? 10), cap = Number(options.cap ?? 1), each = Number(options.each ?? 10);
-if (!model || !out) throw new Error("Give --model and --out");
-if (existsSync(join(out, "run.json"))) throw new Error(`${out} already holds a run`);
+const finish = "finish" in options, file = out && join(out, "run.json");
+if (!out || (!model && !finish)) throw new Error("Give --model and --out");
+if (existsSync(file) !== finish) throw new Error(finish ? `${out} holds no run` : `${out} already holds a run`);
 mkdirSync(out, { recursive: true });
 const salt = options["salt-file"] ? readFileSync(options["salt-file"], "utf8").trim() : "trial-run";
 
@@ -35,13 +38,14 @@ const scored = async (name, code) => {
   };
 };
 
-const run = { model, effort, started: new Date().toISOString(), dollars: 0, turns: [] };
+const run = finish ? JSON.parse(readFileSync(file, "utf8")) : { model, effort, started: new Date().toISOString(), dollars: 0, turns: [] };
 const save = () => writeFileSync(join(out, "run.json"), JSON.stringify(run, null, 1));
-const send = await talk(model, SYSTEM, effort);
-writeFileSync(join(out, "system.md"), SYSTEM);
+const send = finish ? null : await talk(model, SYSTEM, effort);
+if (!finish) writeFileSync(join(out, "system.md"), SYSTEM);
 
-let message = FIRST, best = null, first = null;
-for (let turn = 0; turn <= rounds; turn++) {
+let message = FIRST;
+for (let turn = 0; turn <= rounds && !finish; turn++) {
+  if (settled(run.turns)) { run.stopped = "Every practice landing earned full points"; break; }
   if (run.dollars >= cap) { run.stopped = `Spent ${run.dollars.toFixed(2)} of ${cap} dollars`; break; }
   const began = performance.now();
   writeFileSync(join(out, `${turn}-asked.md`), message);
@@ -53,19 +57,18 @@ for (let turn = 0; turn <= rounds; turn++) {
   if (reply.stop === "refusal") { run.stopped = "The model declined"; save(); break; }
   if (code) {
     writeFileSync(join(out, `${turn}.js`), code);
-    first ??= { turn, code };
     const flights = await flown(practice, code, true);
     entry.practice = mean(flights);
     entry.failed = flights.filter((f) => f.result.faults.count).length;
-    if (!best || entry.practice > best.practice) best = { turn, code, practice: entry.practice };
     message = report(flights, turn + 1, rounds);
   } else message = NO_CODE;
   save();
   console.log(`${turn}: ${code ? `${entry.practice.toFixed(1)} in practice, failed in ${entry.failed}` : `no code (${reply.stop})`}, ${entry.seconds} s, ${reply.usage.output_tokens} tokens out, $${run.dollars.toFixed(4)} so far`);
 }
+const { first, best } = versions(run.turns), written = ({ turn }) => readFileSync(join(out, `${turn}.js`), "utf8");
 if (best) {
-  run.first = { turn: first.turn, ...(await scored("first", first.code)) };
-  run.final = best.turn === first.turn ? run.first : { turn: best.turn, ...(await scored("final", best.code)) };
+  run.first = { turn: first.turn, ...(await scored("first", written(first))) };
+  run.final = best.turn === first.turn ? run.first : { turn: best.turn, ...(await scored("final", written(best))) };
   console.log(`First try ${run.first.score.toFixed(1)}. Final, from turn ${best.turn}: ${run.final.score.toFixed(1)}. $${run.dollars.toFixed(4)}`);
 }
 save();

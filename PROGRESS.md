@@ -9,7 +9,7 @@
 - Later that day: the reference autopilot caught up with the game's (goes round the tower, crosses to a zone after an abort). 82.3 of
   100, from 80.8, on 100 seeds of each; 82.6, from 80.5, on seeds with `--salt=holdout`. The strong wind booster gained most (83 to 97). The low
   fuel booster lost some (73 to 66), because it now leaves earlier and has not the fuel to get anywhere.
-- The sandbox (`bin/contain.js`) and the model loop (`bin/model.js`). No model is scored yet. Two Claude Haiku 5.5 runs were stopped by hand:
+- The sandbox (`bin/contain.js`) and the model loop (`bin/model.js`). Two early Claude Haiku 5.5 runs were stopped by hand:
   the first because the loop capped a reply at 64,000 tokens and the model spent them all thinking (the cap is now the model's own,
   128,000), the second because Joe changed what the model is told.
 - Joe's three trials, flown by the house controllers on 100 days for each stage, with no wind:
@@ -24,8 +24,23 @@
   So Joe agreed a bigger one: 90 km/h from 5 m above the arms. The autopilot catches all 200, the simple controller 15 of 100 boosters and no ships.
 - `scenarios/told.js`: the three trials a model is told about and practises on. It is scored on the nine.
 
+- **First scores,** 25 December 2026, one run each, high effort, the official salt. Too few runs to publish as a ranking.
+
+  | | Score | First try | Booster | Ship | Caught | Cost |
+  |---|---|---|---|---|---|---|
+  | Reference autopilot | 83.3 | | 79.3 | 87.3 | 261 | |
+  | Claude Sonnet 5.6 | 74.7 | 74.7 | 79.4 | 70.0 | 263 | $0.56 |
+  | Simple controller | 14.2 | | 26.7 | 1.7 | 51 | |
+  | Claude Haiku 5.5 | 8.0 | 2.4 | 1.3 | 14.7 | 0 | $0.94 |
+
+  Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on five scenarios for the booster and four for the ship.
+  It loses its points on aborts (30 and 0), the booster losing two engines beside the tower (0), and the ship on low fuel (15).
+  Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its cost cap.
+
 ## Next
 
+- [ ] Three told trials are too easy for a strong model: practice was perfect at once. Decide whether that is fine (the score is then a
+  first try) or practice should be harder.
 - [ ] Agree the mock-up of the results page: webcast look, and a fault desk with a tappable engine cluster and a vertical timeline.
 - [ ] Settle the catch limits, then the full set of models, three runs each. OpenAI and Gemini need adding to `bin/providers.js`.
 - [ ] The site: the table, the trial builder, the Godot scene playing tapes, Copy trial, Copy link, Submit.
