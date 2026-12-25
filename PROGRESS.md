@@ -6,6 +6,9 @@
   alone (81 of 100); a simple starter controller (14); the runner; tests.
 - Measured the same day, 40 aborts at each height above the arms. The reference sets the booster down upright every time from 1 to 25 m
   and 38 of 40 from 50 m. It sets the ship down every time from 6 m up, 36 of 40 from 3 m, and 20 of 40 from 1 m.
+- Later that day: the reference autopilot caught up with the game's (goes round the tower, crosses to a zone after an abort). 82.3 of
+  100, from 80.8, on 100 seeds of each; 82.6, from 80.5, on seeds with `--salt=holdout`. The strong wind booster gained most (83 to 97). The low
+  fuel booster lost some (73 to 66), because it now leaves earlier and has not the fuel to get anywhere.
 
 ## Next
 
@@ -17,6 +20,4 @@
 
 ## To know
 
-- In strong wind the simple controller catches the booster more often than the reference does (92 against 83 of 100), so the reference
-  has room to improve.
 - The catch limits in `sim/craft.js` are guesses, and they set how hard the bench is. Settle them before publishing scores.

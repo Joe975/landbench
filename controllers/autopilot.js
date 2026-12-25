@@ -1,9 +1,14 @@
 // The reference controller: the autopilot from the game LandBench grew out of, rewritten to see only what every controller
 // sees. It works out the wind from its airspeed, and which engines have died from the thrust they give.
-import { add, sub, scale, dot, cross, len, unit, clamp, limit, angle, toSite, toBody } from "../sim/vec.js";
+import { add, sub, scale, dot, cross, len, unit, clamp, lerp, smoothstep, limit, angle, toSite, toBody } from "../sim/vec.js";
 
 const G = 9.81;
 const FLAT = (v) => [v[0], 0, v[2]];
+/** Keeping off the towers: how far in front of its middle the way in begins, seconds to answer, how hard it can brake (m/s^2),
+ *  and how far above the top it stays until it is past (m). */
+const KEEP_OFF = 16, ANSWER = 0.8, BRAKE = 3, OVER_TOP = 6;
+/** Come down once this near the middle of a zone (m). With less fuel than this many seconds of hovering, hurry. */
+const WELL_INSIDE = 55, SHORT_OF_FUEL = 30;
 /** Which engines burn first when only some are wanted: the centre three, then the middle ring in opposite pairs. */
 const ORDER = [0, 1, 2, 3, 8, 5, 10, 7, 12, 4, 9, 6, 11];
 const PLAN = {
@@ -32,6 +37,14 @@ export class Controller {
     this.trim = [0, 0, 0];
     this.miss = 0;
     this.zone = null;                                 // where it goes when it cannot be caught
+    this.crossing = false;
+    this.landing = false;
+    // The tower with the arms comes first in the list; the other one is as tall.
+    const [{ top }] = vehicle.solids;
+    this.tower_top = top;
+    this.towers = vehicle.solids.filter((box) => box.top === top).map(({ at }) => [at[0], 0, at[1]]);
+    [this.tower] = this.towers;
+    this.across = [vehicle.open_side[2], 0, -vehicle.open_side[0]];
   }
 
   step(s) {
@@ -92,7 +105,7 @@ export class Controller {
     const away = !s.tower_go || this.phase === "divert";
     // The gate in front of the tower, a little out and above, where the landing burn ends.
     const gate = away ? this.#zone() : scale(this.v.open_side, plan.stand_off);
-    const gate_y = away ? 14 : this.v.catch_height + plan.above, arrive = away ? 7 : plan.arrive;
+    const gate_y = away ? 60 : this.v.catch_height + plan.above, arrive = away ? 7 : plan.arrive;
     const low = s.above_arms + this.v.catch_height, height = low - gate_y, down = -s.velocity[1];
     const flat = FLAT(s.velocity), to_gate = FLAT(sub(gate, s.position));
 
@@ -119,6 +132,11 @@ export class Controller {
       if (this.miss > 140) this.phase = "divert";
       return;
     }
+    if (this.phase === "divert" && (this.crossing || (down < 25 && low < 260))) {
+      this.crossing = true;
+      this.#crossOver(m, down, low);
+      return;
+    }
     let slow = Math.max(down * down - arrive * arrive, 0) / (2 * Math.max(height, 1));
     const left = Math.max((2 * Math.max(height, 1)) / Math.max(down + arrive, 5), 2);
     const pull = scale(sub(scale(to_gate, 6), scale(flat, 4 * left)), 1 / (left * left));
@@ -131,14 +149,14 @@ export class Controller {
     if (this.phase === "flip" && s.attitude.y[1] > 0.93) this.phase = "burn";
     if (s.time - this.ignited > 1.6 && this.phase !== "divert" && (lit < plan.need || (left > 5 && len(pull) > 13))) this.phase = "divert";
     else if (this.phase === "burn" && (left < 2.1 || height < 4 || down < arrive + 0.5)) this.phase = !away && len(to_gate) < 110 ? "final" : "divert";
-    if (this.phase === "divert") this.#setDown(low, height, down, flat, to_gate, m);
   }
 
-  /** The empty ground that is easier to reach from here. Chosen once. */
+  /** The zone that is easier to reach from here, the long way round when the tower stands in between. Chosen once. */
   #zone() {
     if (this.zone) return this.zone;
-    const from = add(this.s.position, scale(this.s.velocity, 3)), far = (place) => len(FLAT(sub(place, from)));
-    [this.zone] = this.v.zones.map(({ at }) => [at[0], 0, at[1]]).sort((a, b) => far(a) - far(b));
+    const from = FLAT(add(this.s.position, scale(this.s.velocity, 3))), beside = len(sub(from, this.tower));
+    const cost = (goal) => len(sub(goal, from)) + (len(sub(nearest(this.tower, from, goal), this.tower)) < Math.min(30, beside - 1) ? 200 : 0);
+    [this.zone] = this.v.zones.map(({ at }) => [at[0], 0, at[1]]).sort((a, b) => cost(a) - cost(b));
     return this.zone;
   }
 
@@ -192,9 +210,18 @@ export class Controller {
     // that is the point it steers: gyration^2 / arm above the centre of mass.
     const up = scale(nose, this.v.gyration2 / this.v.com);
     const flat = FLAT(add(s.velocity, cross(s.spin, up)));
-    const off = FLAT(scale(add(s.position, up), -1)), out = len(off);
-    this.miss = out;
-    let sink = clamp(0.8 + 0.24 * Math.max(above, 0), 0.8, plan.arrive);
+    const way = this.#wayIn(this.#stopPoint(flat_, BRAKE));
+    const off = FLAT(sub(way ?? [0, 0, 0], add(s.position, up))), out = len(off);
+    this.miss = len(FLAT(add(s.position, up)));
+    let sink = clamp(0.8 + 0.24 * Math.max(above, 0), 0.8, plan.arrive), stop = 0;
+    if (way) {
+      // Beside or behind the tower. High enough to pass over the arms it goes round; lower down it leaves.
+      if (above < this.v.pins && dot(sub(s.position, this.tower), this.v.open_side) < 12) { this.phase = "divert"; return; }
+      // Not below the top of the tower until it is past it.
+      const room = above - (this.tower_top + OVER_TOP - this.v.catch_height);
+      sink = Math.min(Math.sqrt(Math.max(room, 0) * 12), plan.arrive);
+      if (room > 0 && down > sink) stop = (down * down) / (2 * Math.max(room, 2));
+    }
     // It would like to be dead centre, but it cannot hover for ever.
     if (above < 16) this.hover += dt;
     const patience = 1 + clamp((this.hover - 9) / 12, 0, 0.6);
@@ -209,22 +236,64 @@ export class Controller {
     if (above < 16 && above > 0.5 && !dry && !settled) sink = clamp((above - 5) * 0.4, -0.6, 2);
     // Slowly enough for the hull to follow: ask for a speed, then lean to get it.
     const speed = len(flat), want = scale(sub(limit(scale(off, plan.ease[0]), 3), flat), plan.ease[1]);
-    const pull = add(add(limit(want, clamp(1.4 + 0.2 * (speed - 3), 1.4, 2.6)), this.trim), held);
-    this.thrust = Math.max(m * (G + 1.3 * (down - sink)), 0);
-    this.nose = this.#lean(pull, this.thrust, 0.16 + 0.012 * clamp(speed - 3, 0, 8));
+    const pull = add(add(limit(want, way ? 4 : clamp(1.4 + 0.2 * (speed - 3), 1.4, 2.6)), this.trim), held);
+    this.thrust = Math.max(m * (G + (stop ? Math.max(1.3 * (down - sink), stop) : 1.3 * (down - sink))), 0);
+    this.nose = this.#lean(pull, this.thrust, way ? 0.32 : 0.16 + 0.012 * clamp(speed - 3, 0, 8));
     this.#chooseEngines();
   }
 
-  /** Touch down on open ground when the tower is out of reach. */
-  #setDown(low, height, down, flat, to_gate, m) {
-    if (height > 60 && down > 12) return;
-    let sink = clamp(1 + 0.2 * Math.max(low - len(flat) * 1.5, 0), 1, 8);
-    // Still beside the tower: get clear before coming down past the arms.
-    const safe = this.v.catch_height + 12;
-    if (Math.hypot(this.s.position[0], this.s.position[2]) < 45 && low > this.v.catch_height) sink = clamp((low - safe) * 0.4, -3, 8);
+  /** Where it would come to a stand if it braked now. */
+  #stopPoint(flat, brake) {
+    return add(this.s.position, scale(flat, ANSWER + len(flat) / (2 * brake)));
+  }
+
+  /**
+   * The way to the arms is only open from in front of the tower. Null when it is clear, else where to go first: out from its
+   * face, out from its side, or forward past it.
+   */
+  #wayIn(p) {
+    const open = this.v.open_side, from = sub(p, this.tower), side = dot(from, this.across);
+    let out = dot(from, open), beside = side > 0 ? 30 : -30;
+    if (out > KEEP_OFF) return null;
+    if (out > 9) { out = 34; beside = side; } else if (Math.abs(side) > 22) out = 34;
+    return add(this.tower, add(scale(open, out), scale(this.across, beside)));
+  }
+
+  /** Keep the height until clear of the tower, go across to the zone, and come down on the way in. */
+  #crossOver(m, down, low) {
+    const { s, v } = this;
+    // The same point above the centre of mass that #slideIn steers.
+    const up = scale(s.attitude.y, v.gyration2 / v.com), flat = FLAT(add(s.velocity, cross(s.spin, up)));
+    const off = FLAT(sub(this.#zone(), add(s.position, up))), miss = len(off), slide = len(flat);
+    this.miss = miss;
+    const here = FLAT(s.position), ahead = FLAT(this.#stopPoint(flat, 2));
+    // As fast as it can still stop from: 1.8 m/s^2, and 2.2 s before the hull has leaned. Far out it steers by where it is
+    // heading, so it does not swing wide past the other tower.
+    const lead = scale(flat, 2.5 * smoothstep(100, 180, miss));
+    let go = miss > 6 ? scale(unit(sub(off, lead)), Math.min(Math.sqrt(3.6 * miss + 15.7) - 3.96, 28)) : scale(off, 0.25);
+    // Close to a tower, or about to be, away from it comes first; and no lower until it is behind.
+    let clear = Infinity;
+    for (const tower of this.towers) {
+      const past = len(sub(nearest(tower, here, ahead), tower)), near = 1 - smoothstep(18, 40, past);
+      if (near > 0) go = add(scale(go, 1 - near), scale(unit(sub(here, tower)), 14 * near));
+      clear = Math.min(clear, past);
+    }
+    // Over the zone, or out of time and well clear of the tower: straight down, upright, standing still before it is on the spot.
+    const time = (s.fuel * v.engine.exhaust) / (m * G);
+    if (miss < WELL_INSIDE || (clear > 100 && time < low / 6 + 5)) this.landing = true;
+    let firm = 1, sink = 0;
+    if (this.landing) {
+      // It leans hard only while it still slides, and does not touch down until it has all but stopped.
+      const high = smoothstep(8, 45, low);
+      go = scale(go, high);
+      firm = Math.max(high, smoothstep(1.5, 7, slide));
+      sink = clamp(2 + 0.28 * Math.max(low - slide * (time < SHORT_OF_FUEL - 8 ? 1.5 : 2), 0), 2, 14);
+      if (slide > 2.5 && time >= 5) sink = Math.min(sink, Math.max(low - 5, 0) * 0.4);
+    } else if (clear > 60) sink = clamp((low - 15 - Math.max(miss - 60, 0) * 0.3) * 0.25, 0, 22);
+    const hard = clear < 60 || len(sub(go, flat)) > (time < SHORT_OF_FUEL ? 5 : 12);
+    const pull = limit(scale(sub(go, flat), 0.55), lerp(0.9, hard ? 4 : 2.8, firm));
     this.thrust = Math.max(m * (G + 1.2 * (down - sink)), 0);
-    const way = low > 60 ? scale(to_gate, 0.1) : [0, 0, 0];
-    this.nose = this.#lean(limit(sub(way, scale(flat, 0.6)), 3), this.thrust, 0.2);
+    this.nose = this.#lean(pull, this.thrust, lerp(0.1, hard ? 0.36 : 0.25, firm));
     this.#chooseEngines();
   }
 
@@ -271,6 +340,12 @@ export class Controller {
     }
     return { gimbal, fins: [fins ? by_air[0] / fins : 0, roll ? by_air[1] / roll : 0, fins ? by_air[2] / fins : 0] };
   }
+}
+
+/** The point nearest to `p` on the line from `a` to `b`. */
+function nearest(p, a, b) {
+  const along = sub(b, a), far = dot(along, along);
+  return far > 0 ? add(a, scale(along, clamp(dot(sub(p, a), along) / far, 0, 1))) : a;
 }
 
 /** The turn that takes one attitude to another, as an axis times an angle, site axes. */

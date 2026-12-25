@@ -73,17 +73,17 @@ and 20 seeds of each. If the code throws an error or returns nonsense, its last 
 | Reference, 100 seeds of each | Booster | Ship |
 |---|---|---|
 | Fair day | 100 | 100 |
-| Strong wind | 83 | 100 |
+| Strong wind | 97 | 100 |
 | An engine will not light | 100 | 100 |
 | Engines die beside the tower | 79 | 87 |
 | Late gust | 97 | 87 |
-| Low fuel | 73 | 47 |
-| Strong wind, a dead engine, low fuel | 28 | 68 |
-| A fault nobody mentioned | 55 | 71 |
-| The tower calls an abort | 80 | 99 |
-| **All** | **77** | **84** |
+| Low fuel | 66 | 47 |
+| Strong wind, a dead engine, low fuel | 29 | 68 |
+| A fault nobody mentioned | 56 | 71 |
+| The tower calls an abort | 98 | 100 |
+| **All** | **80** | **85** |
 
-Both stages together: 81 for the reference, 14 for `simple.js`. Nobody knows yet whether 100 is possible.
+Both stages together: 82 for the reference, 14 for `simple.js`. Nobody knows yet whether 100 is possible.
 
 ## Trials
 
