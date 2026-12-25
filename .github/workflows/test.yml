@@ -9,4 +9,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - run: docker pull -q node:22.15.0-slim
       - run: node --test

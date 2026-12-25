@@ -11,7 +11,7 @@ Not connected with SpaceX. Many of the vehicle's numbers are estimates.
 
 ## Run it
 
-Needs Node 22 or later. Nothing to install.
+Needs Node 22 or later. To fly a controller of your own it also needs Docker.
 
 ```
 node bin/bench.js                              the reference autopilot, 360 landings
@@ -20,7 +20,19 @@ node bin/bench.js my-controller.js --only=late-gust,abort --stage=ship
 node --test
 ```
 
-A controller runs as ordinary code with access to your computer. Read one before you run it.
+A controller you name runs in a container with no network, files or keys, and sees only its sensors. `--trust` skips the container and
+is about eight times faster, but gives the code full access to your computer: read it first.
+
+## Let a model write one
+
+```
+pnpm install
+node bin/model.js --model=claude-haiku-5-5 --out=runs/haiku --cap=1
+```
+
+The model gets the brief in `bin/brief.js` and writes a first version. It then has ten practice rounds on six of the nine scenarios, each with
+scores and flight recordings. The version that does best in practice is scored on landings it has not seen. This spends money on your
+`ANTHROPIC_API_KEY` (from the environment or `~/.config/llm.env`); `--cap` stops it, in dollars, before the next reply.
 
 ## Write a controller
 

@@ -2,7 +2,8 @@
 
 - `sim/craft.js`: the vehicles, the tower, the ground, and what a controller is told (`brief`).
 - `sim/body.js`: one stage as a rigid body in 0.01 s steps, and how a landing ends. It knows nothing about who is flying.
-- `sim/trial.js`: what a trial may contain, and what is wrong with one. `sim/fly.js`: flies one, 50 commands a second, and can keep a tape.
+- `sim/trial.js`: what a trial may contain, and what is wrong with one. `sim/fly.js`: one landing (`Flight`),
+  50 commands a second, which can keep a tape.
 - `scenarios/v1.js`: the nine scenarios. `bin/bench.js`: flies them on several threads and prints the table.
 - No dependencies, and nothing in `sim/` or `controllers/` needs Node, so the same files can run in a web page.
 
@@ -22,9 +23,24 @@ If the body in the game changes, record again and bring the change here, or the 
 - `Math.sin` and `Math.exp` can differ in the last digit between JavaScript engines. Node and Chrome share one. Firefox and Safari are
   not checked, so official results should be shown from saved tapes.
 
+## Code nobody has read
+
+`bin/contain.js` flies the sim out here and keeps the controller in a container (`bin/guest.js`). One line of JSON goes in with the
+sensors of every landing in the group, and one line comes back for each. So the code cannot reach the sim, its score or other landings.
+
+- The container has no network, a read-only disk, no privileges, one CPU and 768 MB. Node is pinned, because another version could round a
+  sine differently.
+- Inside it, each landing has its own JavaScript world without a clock, and `Math.random` gives the same numbers every time. That
+  keeps results repeatable. It is not what keeps the code in: the container is.
+- **Hanging:** an answer that takes more than 5 s costs that landing its controller, and the group is flown again without it. After five
+  of those the group is given up on.
+- The same landings come out as when trusted code flies, to the last digit (`test/contain.test.js`). 360 landings take 23 s, not 3 s.
+
+## A model's run
+
+`bin/model.js` holds the conversation, `bin/brief.js` has every word the model is told, `bin/providers.js` talks to the provider and works
+out the cost. Everything is saved as it happens: what was asked, each reply, each version of the code, and the scored flights.
+
 ## Not done
 
-- **Model code is not contained.** `bin/bench.js` runs a controller with full access to the computer. It needs a sandbox before any
-  model's code is run without being read.
-- There is no time limit on a controller. One that never returns hangs its thread.
 - Sensors are exact, apart from the mass. Noise could come in a later version.

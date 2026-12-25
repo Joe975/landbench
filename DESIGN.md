@@ -16,6 +16,9 @@ control, not at guessing what the sim likes.
 
 - **Two scores for each model:** a first try written without flying it, and a final version after ten practice rounds, scored on seeds
   it has not seen. The final one is the headline.
+- **The best version in practice is the final one,** not the last. A model that breaks its code in the tenth round is not marked down for it.
+- **Practice covers six scenarios.** The other three (all at once, a fault nobody mentioned, the abort) are met only when it is scored. The
+  brief says that aborts happen and that there may be faults it does not list.
 - **The scenarios are hard in different ways.** One fault on a mild day is easy, because the booster has engines and fuel to spare.
   Timing and fuel are what make a fault matter.
 - **Community trials have their own table,** so the headline does not move with every submission.

@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Let one model write a controller: a first try, then practice rounds, then the score on landings it has not seen.
+//   node bin/model.js --model=claude-haiku-5-5 --out=folder [--effort=high] [--rounds=10] [--cap=1] [--each=5] [--salt-file=official.txt]
+// Costs money. --cap stops it before the next reply once that many dollars are spent. Everything is saved in the folder as it goes.
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { flyContained } from "./contain.js";
+import { SYSTEM, FIRST, NO_CODE, PRACTICE, report, codeIn } from "./brief.js";
+import { talk } from "./providers.js";
+import { trials } from "../scenarios/v1.js";
+
+const options = Object.fromEntries(process.argv.slice(2).map((arg) => arg.match(/^--([a-z-]+)=(.*)$/).slice(1)));
+const { model, out, effort = "high" } = options, rounds = Number(options.rounds ?? 10), cap = Number(options.cap ?? 1), each = Number(options.each ?? 5);
+if (!model || !out) throw new Error("Give --model and --out");
+if (existsSync(join(out, "run.json"))) throw new Error(`${out} already holds a run`);
+mkdirSync(out, { recursive: true });
+const salt = options["salt-file"] ? readFileSync(options["salt-file"], "utf8").trim() : "trial-run";
+
+const mean = (list) => list.reduce((sum, f) => sum + f.result.points, 0) / list.length;
+const practice = trials({ each, salt: "practice" }).filter(({ scenario }) => PRACTICE.includes(scenario)), hidden = trials({ salt });
+const flown = async (set, code, tape) => {
+  const results = await flyContained(set.map((f) => f.trial), code, { groups: 8, tape });
+  return set.map((f, i) => ({ ...f, result: results[i] }));
+};
+/** The best a controller did on the hidden set, in the table's terms. */
+const scored = async (name, code) => {
+  const flights = await flown(hidden, code, true);
+  writeFileSync(join(out, `${name}-flights.json`), JSON.stringify(flights));
+  const by = {};
+  for (const f of flights) (by[f.scenario] ??= { booster: [], ship: [] })[f.trial.stage].push(f);
+  return {
+    score: mean(flights), caught: flights.filter((f) => f.result.outcome === "caught").length, struck: flights.filter((f) => f.result.outcome === "struck").length,
+    landings: flights.length, scenarios: Object.fromEntries(Object.entries(by).map(([id, s]) => [id, { booster: mean(s.booster), ship: mean(s.ship) }])),
+  };
+};
+
+const run = { model, effort, started: new Date().toISOString(), dollars: 0, turns: [] };
+const save = () => writeFileSync(join(out, "run.json"), JSON.stringify(run, null, 1));
+const send = await talk(model, SYSTEM, effort);
+writeFileSync(join(out, "system.md"), SYSTEM);
+
+let message = FIRST, best = null, first = null;
+for (let turn = 0; turn <= rounds; turn++) {
+  if (run.dollars >= cap) { run.stopped = `Spent ${run.dollars.toFixed(2)} of ${cap} dollars`; break; }
+  const began = performance.now();
+  writeFileSync(join(out, `${turn}-asked.md`), message);
+  const reply = await send(message);
+  run.dollars += reply.dollars;
+  const code = codeIn(reply.text), entry = { turn, seconds: Math.round((performance.now() - began) / 1000), stop: reply.stop, served_by: reply.model, usage: reply.usage, dollars: reply.dollars };
+  writeFileSync(join(out, `${turn}-reply.md`), reply.text);
+  run.turns.push(entry);
+  if (reply.stop === "refusal") { run.stopped = "The model declined"; save(); break; }
+  if (code) {
+    writeFileSync(join(out, `${turn}.js`), code);
+    first ??= { turn, code };
+    const flights = await flown(practice, code, true);
+    entry.practice = mean(flights);
+    entry.failed = flights.filter((f) => f.result.faults.count).length;
+    if (!best || entry.practice > best.practice) best = { turn, code, practice: entry.practice };
+    message = report(flights, turn + 1, rounds);
+  } else message = NO_CODE;
+  save();
+  console.log(`${turn}: ${code ? `${entry.practice.toFixed(1)} in practice, failed in ${entry.failed}` : `no code (${reply.stop})`}, ${entry.seconds} s, ${reply.usage.output_tokens} tokens out, $${run.dollars.toFixed(4)} so far`);
+}
+if (best) {
+  run.first = { turn: first.turn, ...(await scored("first", first.code)) };
+  run.final = best.turn === first.turn ? run.first : { turn: best.turn, ...(await scored("final", best.code)) };
+  console.log(`First try ${run.first.score.toFixed(1)}. Final, from turn ${best.turn}: ${run.final.score.toFixed(1)}. $${run.dollars.toFixed(4)}`);
+}
+save();

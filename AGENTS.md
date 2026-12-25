@@ -7,4 +7,6 @@ Read PROGRESS.md, DESIGN.md and IMPLEMENTATION.md, then `git log --oneline -20`.
 - A change to `sim/`, `scenarios/` or the autopilot that alters results is deliberate or it is a bug. If deliberate:
   `UPDATE=1 node --test test/bench.test.js`, and say so in the commit. Once scores are published it also needs a new version.
 - No dependencies in `sim/` and `controllers/`, and nothing that only Node has.
-- Read a controller before running it. They are not contained.
+- Code a model wrote runs only through `bin/contain.js`. Never import it, and never use `--trust` on it.
+- `bin/model.js` spends money. Ask Joe before running a model he has not agreed to.
+- The official salt and raw runs are kept outside the repo. Never commit them.
