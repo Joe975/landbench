@@ -4,7 +4,9 @@
 //   node bin/model.js --finish --out=folder [--salt-file=official.txt]      score a run that was cut short. Calls no model
 // Costs money. --cap stops it before the next reply once that many dollars are spent. Everything is saved in the folder as it goes.
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { flyContained } from "./contain.js";
 import { SYSTEM, FIRST, NO_CODE, report, codeIn } from "./brief.js";
 import { talk } from "./providers.js";
@@ -22,8 +24,16 @@ const salt = options["salt-file"] ? readFileSync(options["salt-file"], "utf8").t
 
 const mean = (list) => list.reduce((sum, f) => sum + f.result.points, 0) / list.length;
 const practice = told({ each }), hidden = trials({ salt });
+/** Runs side by side fly in turn: the code has a time limit, and a busy computer would eat into it. Holding a port is letting go of it on any exit. */
+const myTurn = async () => {
+  for (;;) {
+    const server = createServer(), held = await new Promise((ok) => server.once("error", () => ok(false)).listen(47361, "127.0.0.1", () => ok(true)));
+    if (held) return () => new Promise((ok) => server.close(ok));
+    await delay(500);
+  }
+};
 const flown = async (set, code, tape) => {
-  const results = await flyContained(set.map((f) => f.trial), code, { groups: 8, tape });
+  const done = await myTurn(), results = await flyContained(set.map((f) => f.trial), code, { groups: 8, tape }).finally(done);
   return set.map((f, i) => ({ ...f, result: results[i] }));
 };
 /** The best a controller did on the hidden set, in the table's terms. */

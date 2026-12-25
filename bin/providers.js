@@ -1,7 +1,9 @@
-// Talk to a model with its own provider's key, and say what each reply cost. One so far.
+// Talk to a model with its own provider's key, and say what each reply cost.
 import { existsSync, readFileSync } from "node:fs";
+import { request } from "node:https";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 /** An environment variable wins. Otherwise the one named key from ~/.config/llm.env. */
 function key(name, file = join(homedir(), ".config", "llm.env")) {
@@ -11,19 +13,44 @@ function key(name, file = join(homedir(), ".config", "llm.env")) {
   return line.slice(name.length + 1).trim().replace(/^(['"])(.*)\1$/, "$2");
 }
 
-/** The most a reply may hold (the model's own limit: thinking counts), and US dollars for a million tokens, checked 25 December 2026. `read` is what a cached token costs, as a share
- * of a new one. Beyond `long.over` tokens of prompt the whole request costs more. */
+/** The most a reply may hold (thinking counts), and US dollars for a million tokens, checked 25 December 2026. `read` is what a cached token costs, and `write`
+ * one being cached, as a share of a new one. Beyond `long.over` tokens of prompt the whole request costs more. Everyone gets 128,000 tokens:
+ * it is the most Claude and GPT can do, and Gemini could do more. */
 const PRICES = {
-  "claude-haiku-5-5": { provider: "anthropic", most: 128000, input: 0.1, output: 0.5, read: 0.1, long: { over: 100000, input: 0.5, output: 2.5 } },
-  "claude-sonnet-5-6": { provider: "anthropic", most: 128000, input: 2, output: 10, read: 0.05 },
-  "claude-opus-5-6": { provider: "anthropic", most: 128000, input: 4, output: 20, read: 0.05 },
+  "claude-haiku-5-5": { provider: "anthropic", most: 128000, input: 0.1, output: 0.5, read: 0.1, write: 1.25, long: { over: 100000, input: 0.5, output: 2.5 } },
+  "claude-sonnet-5-6": { provider: "anthropic", most: 128000, input: 2, output: 10, read: 0.05, write: 1.25 },
+  "claude-opus-5-6": { provider: "anthropic", most: 128000, input: 4, output: 20, read: 0.05, write: 1.25 },
+  "gpt-6-luna": { provider: "openai", most: 128000, input: 0.1, output: 0.5, read: 0.1, write: 1.25, long: { over: 272000, input: 0.2, output: 0.75 } },
+  "gpt-6.2-sol": { provider: "openai", most: 128000, input: 2, output: 10, read: 0.05, write: 1.25, long: { over: 272000, input: 4, output: 15 } },
+  "gpt-6.3-astra": { provider: "openai", most: 128000, input: 8, output: 40, read: 0.05, write: 1.25, long: { over: 272000, input: 16, output: 60 } },
+  "gemini-4-hydrogen": { provider: "gemini", most: 128000, input: 1.5, output: 7.5, read: 0.05, write: 1 },
+  "gemini-4-neon": { provider: "gemini", most: 128000, input: 3, output: 15, read: 0.05, write: 1 },
 };
 
-export function anthropicCost(model, usage) {
+/** `usage` as Anthropic counts it: new, cached and being cached apart, and thinking inside the output. */
+export function cost(model, usage) {
   const price = PRICES[model];
   const written = usage.cache_creation_input_tokens ?? 0, read = usage.cache_read_input_tokens ?? 0;
   const rate = price.long && usage.input_tokens + written + read > price.long.over ? price.long : price;
-  return ((usage.input_tokens + 1.25 * written + price.read * read) * rate.input + usage.output_tokens * rate.output) / 1e6;
+  return ((usage.input_tokens + price.write * written + price.read * read) * rate.input + usage.output_tokens * rate.output) / 1e6;
+}
+
+/** One HTTPS call, for as long as it takes: fetch gives up on a model that thinks for five minutes. */
+const call = (method, url, headers, body) => new Promise((ok, fail) => {
+  const req = request(url, { method, headers: { "content-type": "application/json", ...headers } }, (res) => {
+    let text = "";
+    res.setEncoding("utf8").on("data", (part) => { text += part; }).on("error", fail).on("end", () => ok({ status: res.statusCode, text }));
+  });
+  req.on("socket", (socket) => socket.setKeepAlive(true, 30000)).on("error", fail).end(body && JSON.stringify(body));
+});
+/** Busy servers get four more tries. Anything else stops the run. */
+async function insist(send, ...what) {
+  for (let attempt = 1; ; attempt++) {
+    const { status, text } = await send(...what);
+    if (status < 300) return text;
+    if (attempt === 5 || (status !== 429 && status < 500)) throw new Error(`The provider answered ${status}: ${text.slice(0, 400)}`);
+    await delay(attempt * 15000);
+  }
 }
 
 async function anthropic(model, system, effort, price) {
@@ -38,7 +65,53 @@ async function anthropic(model, system, effort, price) {
     messages.push({ role: "assistant", content: reply.content });
     return {
       text: reply.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"),
-      stop: reply.stop_reason, model: reply.model, usage: reply.usage, dollars: anthropicCost(model, reply.usage),
+      stop: reply.stop_reason, model: reply.model, usage: reply.usage, dollars: cost(model, reply.usage),
+    };
+  };
+}
+
+/** OpenAI's Responses API, streamed so that the line stays open. Nothing is stored there: the whole conversation goes each time, thinking included. */
+export function openai(model, system, effort, price, { send = call, secret = key("OPENAI_API_KEY") } = {}) {
+  const input = [];
+  return async (text) => {
+    input.push({ role: "user", content: text });
+    const stream = await insist(send, "POST", "https://api.openai.com/v1/responses", { authorization: `Bearer ${secret}` },
+      { model, instructions: system, input, reasoning: { effort }, max_output_tokens: price.most, store: false, stream: true });
+    const events = stream.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)));
+    const reply = events.findLast((e) => ["response.completed", "response.incomplete", "response.failed"].includes(e.type))?.response;
+    if (!reply || reply.status === "failed") throw new Error(`OpenAI did not finish: ${JSON.stringify(reply?.error ?? events.at(-1))?.slice(0, 400)}`);
+    input.push(...reply.output);
+    const said = reply.output.flatMap((item) => (item.type === "message" ? item.content : [])), refused = said.some((c) => c.type === "refusal");
+    const { input_tokens: all, output_tokens, input_tokens_details: of = {}, output_tokens_details: out = {} } = reply.usage;
+    const read = of.cached_tokens ?? 0, written = of.cache_write_tokens ?? 0;
+    const usage = { input_tokens: all - read - written, cache_read_input_tokens: read, cache_creation_input_tokens: written, output_tokens, thinking_tokens: out.reasoning_tokens };
+    return {
+      text: said.filter((c) => c.type === "output_text").map((c) => c.text).join("\n"),
+      stop: refused ? "refusal" : reply.incomplete_details?.reason ?? reply.status, model: reply.model, usage, dollars: cost(model, usage),
+    };
+  };
+}
+
+/** Gemini's Interactions API. A reply over 65,536 tokens has to run in the background, which makes Google keep the conversation. */
+export function gemini(model, system, effort, price, { send = call, secret = key("GEMINI_API_KEY"), wait = 10000 } = {}) {
+  const url = "https://generativelanguage.googleapis.com/v1beta/interactions", headers = { "x-goog-api-key": secret, "api-revision": "2026-05-20" };
+  let before;
+  return async (text) => {
+    let reply = JSON.parse(await insist(send, "POST", url, headers, {
+      model, system_instruction: system, input: text, background: true, store: true, ...(before && { previous_interaction_id: before }),
+      generation_config: { thinking_level: effort, max_output_tokens: price.most },
+    }));
+    while (["in_progress", "queued"].includes(reply.status)) {
+      await delay(wait);
+      reply = JSON.parse(await insist(send, "GET", `${url}/${reply.id}`, headers));
+    }
+    if (!["completed", "incomplete"].includes(reply.status)) throw new Error(`Gemini ended as ${reply.status}: ${JSON.stringify(reply.error ?? reply).slice(0, 400)}`);
+    before = reply.id;
+    const { total_input_tokens: all = 0, total_cached_tokens: read = 0, total_output_tokens: said = 0, total_thought_tokens: thought = 0 } = reply.usage;
+    const usage = { input_tokens: all - read, cache_read_input_tokens: read, output_tokens: said + thought, thinking_tokens: thought };
+    return {
+      text: (reply.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join(""),
+      stop: reply.status, model: reply.model ?? model, usage, dollars: cost(model, usage),
     };
   };
 }
@@ -47,5 +120,5 @@ async function anthropic(model, system, effort, price) {
 export function talk(model, system, effort) {
   const price = PRICES[model];
   if (!price) throw new Error(`No price is known for ${model}. Known: ${Object.keys(PRICES).join(", ")}`);
-  return { anthropic }[price.provider](model, system, effort, price);
+  return { anthropic, openai, gemini }[price.provider](model, system, effort, price);
 }
