@@ -30,7 +30,12 @@
   |---|---|---|---|---|---|---|
   | Claude Opus 5.6 | 86.1 | 84.4 | 96.7 | 75.6 | 270 | $1.59 |
   | Reference autopilot | 83.3 | | 79.3 | 87.3 | 261 | |
+  | GPT-6.3 Astra | 82.0 | 7.2 | 89.6 | 74.4 | 266 | $1.66 |
+  | Gemini 4 Neon | 80.6 | 5.5 | 83.9 | 77.3 | 288 | $2.63 |
+  | Gemini 4 Hydrogen | 80.6 | 1.3 | 83.3 | 77.8 | 286 | $1.41 |
   | Claude Sonnet 5.6 | 74.7 | 74.7 | 79.4 | 70.0 | 263 | $0.56 |
+  | GPT-6.2 Sol | 73.3 | 3.0 | 78.9 | 67.8 | 264 | $0.89 |
+  | GPT-6 Luna | 23.8 | 5.6 | 12.9 | 34.7 | 78 | $0.12 |
   | Simple controller | 14.2 | | 26.7 | 1.7 | 51 | |
   | Claude Haiku 5.5 | 8.0 | 2.4 | 1.3 | 14.7 | 0 | $0.94 |
 
@@ -38,15 +43,18 @@
   but hit the tower less too (13, from 48): short of fuel, it now leaves for open ground. The ship seldom gets there (low fuel 9.5, everything at once 31).
   Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on six scenarios for the booster and four for the ship.
   It loses its points on aborts (30 and 0), the booster losing two engines beside the tower (0), and the ship on low fuel (15).
+  Aborts split the models: the GPT and Gemini ones except Astra (71 and 75) score 10 or less. Neon and Hydrogen are caught most often.
+  Luna used all ten rounds; its best practice was 55, in round 8. The cap was $12 for everyone but Sonnet and Haiku.
   Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its cost cap.
 
 ## Next
 
 - [ ] Three told trials are too easy for a strong model: practice was perfect at once. Decide whether that is fine (the score is then a
   first try) or practice should be harder.
-- [ ] GPT-6 Luna, GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Hydrogen and Gemini 4 Neon: started 25 December 2026, one run each.
+- [ ] Run Haiku again with the $12 cap the others had. Its $1 cap stopped it after 7 rounds.
+- [ ] Joe to decide: may visitors fly the models' code in their own browsers? That would bring back setting up your own faults.
 - [ ] Settle the catch limits, then the full set of models, three runs each.
-- [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table, the landings and the fault desk are live.
+- [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table and the landings are live, models only.
 - [ ] The GitHub issue form, and the Action that checks a trial and flies every saved controller through it.
 - [ ] VR: the PC game opens trials and tapes. Then WebXR, measured on a Quest.
 
