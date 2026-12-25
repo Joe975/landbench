@@ -95,50 +95,98 @@ function understood(given, count) {
   return { engines: given.engines.map(Boolean), throttle, gimbal, fins };
 }
 
-/**
- * @param {object} trial see trial.js
- * @param {Function} Controller a class: new Controller(brief), then step(sensors) returns commands
- * @param {{tape?: boolean}} options tape: keep the flight so it can be watched
- */
-export function fly(trial, Controller, { tape = false } = {}) {
-  const wrong = problems(trial);
-  if (wrong.length) throw new Error(`This trial cannot be flown. ${wrong.join(". ")}`);
-  const { guess, ...start } = atStart(trial);
-  const body = new Body(trial.stage, start), wind = new Wind(trial, trial.seed);
-  let waiting = [...(trial.events ?? [])];
-  const log = [], rows = [], faults = { count: 0, first: "" };
-  const blame = (message) => { faults.count += 1; faults.first ||= `${body.t.toFixed(2)} s: ${String(message).slice(0, 200)}`; };
-  let command = { ...REST, engines: body.engines.map(() => false) }, controller = null;
-  try { controller = new Controller(brief(trial.stage)); } catch (error) { blame(error?.message ?? error); }
-  body.wind = wind.step(0, body.position[1]);
-
-  for (let i = 0; !body.outcome && body.t < LONGEST; i++) {
-    const due = waiting.filter((event) => isDue(event, body));
-    if (due.length) {
-      waiting = waiting.filter((event) => !due.includes(event));
-      for (const event of due) { happen(event, body, wind); log.push([round(body.t, 2), event.do, event.engine ?? event.speed ?? event.share ?? null]); }
-    }
-    if (i % CONTROL_EVERY === 0) {
-      try {
-        const next = understood(controller?.step(sense(body, guess)), body.engines.length);
-        if (next) command = next; else blame("The commands were not complete numbers");
-      } catch (error) { blame(error?.message ?? error); }
-    }
-    if (tape && i % 5 === 0) rows.push(row(body));
-    const unlit = body.ignited === Infinity;
-    body.wind = wind.step(body.t, body.position[1]);
-    body.step(command);
-    if (unlit && body.ignited < Infinity) log.push([round(body.t, 2), "ignition", round(body.above, 0)]);
+/** One landing, moved on by whoever flies it: sense(), then command(), until it is over. */
+export class Flight {
+  /**
+   * @param {object} trial see trial.js
+   * @param {{tape?: boolean}} options tape: keep the flight so it can be watched
+   */
+  constructor(trial, { tape = false } = {}) {
+    const wrong = problems(trial);
+    if (wrong.length) throw new Error(`This trial cannot be flown. ${wrong.join(". ")}`);
+    const { guess, ...start } = atStart(trial);
+    this.body = new Body(trial.stage, start);
+    this.wind = new Wind(trial, trial.seed);
+    this.guess = guess;
+    this.waiting = [...(trial.events ?? [])];
+    this.log = [];
+    this.rows = tape ? [] : null;
+    this.steps = 0;
+    this.faults = { count: 0, first: "" };
+    this.now = { ...REST, engines: this.body.engines.map(() => false) };
+    this.body.wind = this.wind.step(0, this.body.position[1]);
   }
-  if (tape) rows.push(row(body));
-  const outcome = body.outcome || "lost";
-  const aborted = !body.tower_go;
-  return {
-    outcome, reason: body.reason ?? "Still in the air when time ran out", points: aborted && outcome === "down" && body.touch.zone ? 100 : POINTS[outcome],
-    aborted, seconds: round(body.t, 2), fuel_left: round(body.fuel, 0),
-    touch: body.touch && Object.fromEntries(Object.entries(body.touch).map(([k, v]) => [k, typeof v === "string" ? v : round(["lean", "arms"].includes(k) ? v / RAD : v, 2)])),
-    faults, log, ...(tape && { tape: { every: STEP * 5, columns: COLUMNS, rows } }),
-  };
+
+  get over() { return Boolean(this.body.outcome) || this.body.t >= LONGEST; }
+
+  blame(message) {
+    this.faults.count += 1;
+    this.faults.first ||= `${this.body.t.toFixed(2)} s: ${String(message).slice(0, 200)}`;
+  }
+
+  /** What the controller sees now. */
+  sense() {
+    this.#events();
+    return sense(this.body, this.guess);
+  }
+
+  /** What it answers, or why it has no answer. Flies on to the next time it is asked. */
+  command(given, error) {
+    const next = error === undefined ? understood(given, this.body.engines.length) : null;
+    if (next) this.now = next; else this.blame(error ?? "The commands were not complete numbers");
+    this.#move();
+    for (let i = 1; i < CONTROL_EVERY && !this.over; i++) {
+      this.#events();
+      this.#move();
+    }
+  }
+
+  #events() {
+    const { body } = this, due = this.waiting.filter((event) => isDue(event, body));
+    if (!due.length) return;
+    this.waiting = this.waiting.filter((event) => !due.includes(event));
+    for (const event of due) {
+      happen(event, body, this.wind);
+      this.log.push([round(body.t, 2), event.do, event.engine ?? event.speed ?? event.share ?? null]);
+    }
+  }
+
+  #move() {
+    const { body } = this, unlit = body.ignited === Infinity;
+    if (this.rows && this.steps % 5 === 0) this.rows.push(row(body));
+    this.steps += 1;
+    body.wind = this.wind.step(body.t, body.position[1]);
+    body.step(this.now);
+    if (unlit && body.ignited < Infinity) this.log.push([round(body.t, 2), "ignition", round(body.above, 0)]);
+  }
+
+  result() {
+    const { body, rows, faults, log } = this, aborted = !body.tower_go, outcome = body.outcome || "lost";
+    if (rows) rows.push(row(body));
+    return {
+      outcome, reason: body.reason ?? "Still in the air when time ran out", points: aborted && outcome === "down" && body.touch.zone ? 100 : POINTS[outcome],
+      aborted, seconds: round(body.t, 2), fuel_left: round(body.fuel, 0),
+      touch: body.touch && Object.fromEntries(Object.entries(body.touch).map(([k, v]) => [k, typeof v === "string" ? v : round(["lean", "arms"].includes(k) ? v / RAD : v, 2)])),
+      faults, log, ...(rows && { tape: { every: STEP * 5, columns: COLUMNS, rows } }),
+    };
+  }
+}
+
+/**
+ * Fly a trial with a controller that is trusted: it runs right here. For code nobody has read, see bin/contain.js.
+ * @param {Function} Controller a class: new Controller(brief), then step(sensors) returns commands
+ */
+export function fly(trial, Controller, options) {
+  const flight = new Flight(trial, options);
+  let controller = null;
+  try { controller = new Controller(brief(trial.stage)); } catch (error) { flight.blame(error?.message ?? error); }
+  while (!flight.over) {
+    const sensors = flight.sense();
+    let command, wrong;
+    try { command = controller?.step(sensors); } catch (error) { wrong = String(error?.message ?? error); }
+    flight.command(command, wrong);
+  }
+  return flight.result();
 }
 
 const round = (v, places) => { const k = 10 ** places; return Math.round(v * k) / k; };

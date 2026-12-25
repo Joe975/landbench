@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Fly a controller through the bench and print the table.
 //   node bin/bench.js [controller.js] [--each=20] [--salt=practice] [--only=wind,abort] [--stage=ship] [--threads=8]
-//                     [--out=results.json] [--why]
+//                     [--out=results.json] [--why] [--trust]
+// A controller you name runs in a container (Docker). --trust runs it as ordinary code instead, which is faster: read it first.
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { availableParallelism } from "node:os";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { fly } from "../sim/fly.js";
+import { flyContained } from "./contain.js";
 import { SCENARIOS, STAGES, trials } from "../scenarios/v1.js";
 
 const ENDINGS = ["caught", "down", "lost", "struck"];
@@ -31,7 +33,10 @@ async function main() {
     .filter(({ scenario, trial }) => (!only || only.includes(scenario)) && (!options.stage || options.stage === trial.stage));
   if (!flights.length) throw new Error("Nothing to fly: check --only and --stage");
   const began = performance.now();
-  await flyAll(flights, controller, Number(options.threads));
+  if (files[0] && !options.trust) {
+    const results = await flyContained(flights.map((f) => f.trial), readFileSync(resolve(files[0]), "utf8"), { groups: Number(options.threads) });
+    flights.forEach((flight, i) => { flight.result = results[i]; });
+  } else await flyAll(flights, controller, Number(options.threads));
   report(flights, options);
   console.log(`${flights.length} landings in ${((performance.now() - began) / 1000).toFixed(1)} s`);
   if (options.out) writeFileSync(options.out, JSON.stringify(flights, null, 1));
