@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cost, openai, gemini } from "../bin/providers.js";
+import { cost, openai, gemini, local } from "../bin/providers.js";
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 /** A provider that answers from a list and remembers what it was sent. */
@@ -37,6 +37,19 @@ test("Gemini: waits for the reply, pays for its thinking, and carries the conver
   assert.equal(one.text, "code"); near(one.dollars, (600 * 3 + 400 * 0.15 + 50 * 15) / 1e6);
   assert.ok(sent[1].method === "GET" && sent[1].url.endsWith("/a"));
   assert.deepEqual([sent[0].body.previous_interaction_id, sent[2].body.previous_interaction_id, sent[2].body.system_instruction], [undefined, "a", "system"]);
+});
+
+test("a local model: the thinking is left out, a cut reply is called cut, and a full context ends the talk", async () => {
+  const stream = (...parts) => ({ status: 200, text: [...parts.map((p) => `data: ${JSON.stringify(p)}`), "data: [DONE]"].join("\n\n") }), delta = (d, finish_reason = null) => ({ model: "m", choices: [{ delta: d, finish_reason }] });
+  const usage = { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } };
+  const { sent, send } = fake(stream(delta({ reasoning_content: "hmm" }), delta({ content: "co" }), delta({ content: "de" }), delta({}, "stop"), usage), stream(delta({ reasoning_content: "hmm" }), delta({}, "length"), usage),
+    { status: 400, text: '{"error":{"type":"exceed_context_size_error","message":"the request exceeds the available context size"}}' }, { status: 200, text: `data: ${JSON.stringify(delta({ content: "half" }))}` });
+  const say = local("qwen4-35b-a3b", "system", "high", {}, { send, url: "http://x/v1" });
+  assert.deepEqual(await say("first"), { text: "code", stop: "stop", model: "m", usage: { input_tokens: 100, output_tokens: 20 }, dollars: 0 });
+  assert.deepEqual([(await say("second")).stop, (await say("third")).stop], ["length", "context_full"]);
+  assert.deepEqual(sent[1].body.messages, [{ role: "system", content: "system" }, { role: "user", content: "first" }, { role: "assistant", content: "code" }, { role: "user", content: "second" }]);
+  assert.equal(sent[0].body.reasoning_effort, "high");
+  await assert.rejects(say("fourth"), /did not finish/);
 });
 
 test("a request the provider turns down stops the run", async () => {

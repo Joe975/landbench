@@ -60,6 +60,7 @@ for (let turn = 0; turn <= rounds && !finish; turn++) {
   const began = performance.now();
   writeFileSync(join(out, `${turn}-asked.md`), message);
   const reply = await send(message);
+  if (reply.stop === "context_full") { run.stopped = "The conversation no longer fits in the model's context"; break; }
   run.dollars += reply.dollars;
   const code = codeIn(reply.text), entry = { turn, seconds: Math.round((performance.now() - began) / 1000), stop: reply.stop, served_by: reply.model, usage: reply.usage, dollars: reply.dollars };
   writeFileSync(join(out, `${turn}-reply.md`), reply.text);

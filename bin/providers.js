@@ -1,5 +1,6 @@
 // Talk to a model with its own provider's key, and say what each reply cost.
 import { existsSync, readFileSync } from "node:fs";
+import { request as plain } from "node:http";
 import { request } from "node:https";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +25,9 @@ const PRICES = {
   "gpt-6.2-sol": { provider: "openai", most: 128000, input: 2, output: 10, read: 0.05, write: 1.25, long: { over: 272000, input: 4, output: 15 } },
   "gpt-6.3-astra": { provider: "openai", most: 128000, input: 8, output: 40, read: 0.05, write: 1.25, long: { over: 272000, input: 16, output: 60 } },
   "gemini-4-hydrogen": { provider: "gemini", most: 128000, input: 1.5, output: 7.5, read: 0.05, write: 1 },
+  "qwen4-35b-a3b": { provider: "local", input: 0, output: 0, sampling: { temperature: 1, top_p: 0.95, top_k: 20, min_p: 0 } },
+  "qwen3.8-flash-next": { provider: "local", input: 0, output: 0, sampling: { temperature: 1, top_p: 0.95, top_k: 20, min_p: 0 } },
+  "muse-glimmer-1.5-30b": { provider: "local", input: 0, output: 0, sampling: { temperature: 1, top_p: 0.95, top_k: 64, min_p: 0 } },
   "gemini-4-neon": { provider: "gemini", most: 128000, input: 3, output: 15, read: 0.05, write: 1 },
 };
 
@@ -37,7 +41,7 @@ export function cost(model, usage) {
 
 /** One HTTPS call, for as long as it takes: fetch gives up on a model that thinks for five minutes. */
 const call = (method, url, headers, body) => new Promise((ok, fail) => {
-  const req = request(url, { method, headers: { "content-type": "application/json", ...headers } }, (res) => {
+  const req = (url.startsWith("http:") ? plain : request)(url, { method, headers: { "content-type": "application/json", ...headers } }, (res) => {
     let text = "";
     res.setEncoding("utf8").on("data", (part) => { text += part; }).on("error", fail).on("end", () => ok({ status: res.statusCode, text }));
   });
@@ -116,9 +120,29 @@ export function gemini(model, system, effort, price, { send = call, secret = key
   };
 }
 
+/** A model on this computer, behind any server that speaks OpenAI's chat completions (LANDBENCH_LOCAL, else port 1234). A reply may fill what is left
+ * of its context, and is sampled as the model's own page says. Its thinking is not sent back, because the context could not hold it. Once the conversation itself is too long, the reply says so. */
+export function local(model, system, effort, price, { send = call, url = process.env.LANDBENCH_LOCAL ?? "http://127.0.0.1:1234/v1" } = {}) {
+  const messages = [{ role: "system", content: system }];
+  return async (text) => {
+    messages.push({ role: "user", content: text });
+    const { status, text: stream } = await send("POST", `${url}/chat/completions`, {}, { model, messages, ...price.sampling, reasoning_effort: effort, stream: true, stream_options: { include_usage: true } });
+    const none = { input_tokens: 0, output_tokens: 0 };
+    if (status === 400 && /context/i.test(stream)) return { text: "", stop: "context_full", model, usage: none, dollars: 0 };
+    if (status >= 300) throw new Error(`The local server answered ${status}: ${stream.slice(0, 400)}`);
+    const parts = stream.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))), choices = parts.flatMap((p) => p.choices ?? []);
+    const said = choices.map((c) => c.delta?.content ?? "").join(""), stop = choices.findLast((c) => c.finish_reason)?.finish_reason;
+    if (!stop) throw new Error(`The local server did not finish: ${stream.slice(-400)}`);
+    messages.push({ role: "assistant", content: said });
+    const used = parts.findLast((p) => p.usage)?.usage;
+    const usage = used ? { input_tokens: used.prompt_tokens, output_tokens: used.completion_tokens } : none;
+    return { text: said, stop, model: parts.find((p) => p.model)?.model ?? model, usage, dollars: 0 };
+  };
+}
+
 /** A conversation: a function that sends a message and returns the reply. */
 export function talk(model, system, effort) {
   const price = PRICES[model];
   if (!price) throw new Error(`No price is known for ${model}. Known: ${Object.keys(PRICES).join(", ")}`);
-  return { anthropic, openai, gemini }[price.provider](model, system, effort, price);
+  return { anthropic, openai, gemini, local }[price.provider](model, system, effort, price);
 }
