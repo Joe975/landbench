@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { show } from "../bin/results.js";
+import { show, hover, spare } from "../bin/results.js";
 import { fly, Flight } from "../sim/fly.js";
 import { brief } from "../sim/craft.js";
 import { parts, pilot, SANDBOX, POLICY } from "../site/cage.js";
@@ -22,6 +22,17 @@ test("every score on the site is the mean of three runs of 360 landings, and the
     assert.ok(ends.every((l) => l.reduce((a, b) => a + b) === 60), e.name);
     assert.equal(ends.reduce((sum, l) => sum + l[0], 0), e.runs.reduce((sum, r) => sum + r.caught, 0), e.name);
   }
+});
+
+test("fuel left and hover time come from catches that began with normal fuel", () => {
+  // Down at 20 m/s for two seconds, then still for three. Fuel falls from 30 t to `left`.
+  const tape = (left) => ({ columns: ["t", "x", "y", "z", "fuel"], rows: Array.from({ length: 101 }, (_, i) => [i * 0.05, 0, Math.max(40 - i, 0), 0, 30000 + ((left - 30) * 1000 * i) / 100]) });
+  const flight = (left, scenario = "fair", outcome = "caught") => ({ scenario, result: { outcome, tape: tape(left) } });
+  assert.ok(Math.abs(hover(tape(10)) - 3) < 0.21);
+  const s = spare([flight(10), flight(12), flight(14), flight(1, "low-fuel"), flight(1, "all-at-once"), flight(2, "fair", "lost")]);
+  assert.deepEqual([s.catches, s.start, s.left], [3, 30, 12]);
+  assert.equal(spare([flight(5, "fair", "down")]), null);
+  for (const e of data.entries) for (const v of [e.spare.booster, e.spare.ship]) assert.ok(!v || (v.left >= 0 && v.left < v.start && v.hover >= 0), e.name);
 });
 
 test("the landings you can watch are public ones, and the sim still flies them the same way", () => {

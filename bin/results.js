@@ -22,6 +22,23 @@ const CODE = fileURLToPath(new URL("../site/code/", import.meta.url));
 export const show = () => trials({ each: 8, salt: "show" }).filter((f) => SHOWN.includes(f.scenario));
 
 const mean = (list) => list.reduce((sum, f) => sum + f.result.points, 0) / list.length, r1 = (v) => Math.round(v * 10) / 10;
+const middle = (list) => { const s = list.slice().sort((a, b) => a - b), n = s.length; return n ? (s[(n - 1) >> 1] + s[n >> 1]) / 2 : null; };
+/** Seconds spent slower than 5 m/s: hovering, and the last moments before the catch. */
+export function hover({ columns, rows }) {
+  const [t, ...at] = ["t", "x", "y", "z"].map((c) => columns.indexOf(c));
+  let slow = 0;
+  for (let i = 5; i < rows.length; i++) {
+    const now = rows[i], then = rows[i - 5], speed = Math.hypot(...at.map((k) => now[k] - then[k])) / (now[t] - then[t]);
+    if (speed < 5) slow += now[t] - rows[i - 1][t];
+  }
+  return slow;
+}
+/** What a usual catch has to spare: tonnes of fuel left and seconds of hovering, over the catches that began with normal fuel. */
+export function spare(flights) {
+  const list = flights.filter((f) => f.result.outcome === "caught" && !["low-fuel", "all-at-once"].includes(f.scenario)), fuel = (f, row) => row[f.result.tape.columns.indexOf("fuel")] / 1000;
+  if (!list.length) return null;
+  return { catches: list.length, start: r1(middle(list.map((f) => fuel(f, f.result.tape.rows[0])))), left: r1(middle(list.map((f) => fuel(f, f.result.tape.rows.at(-1))))), hover: r1(middle(list.map((f) => hover(f.result.tape)))) };
+}
 /** Along the way the tower opens, across it, and height. */
 const flat = (row, way) => row[1] * way[0] + row[3] * way[2], spot = (row) => [flat(row, OPEN_SIDE), flat(row, ACROSS), row[2]];
 const lean = (row) => {
@@ -76,7 +93,7 @@ async function main(args) {
       const of = (stage) => all.filter((f) => f.trial.stage === stage), by = (use) => Object.fromEntries(SCENARIOS.map((s) => [s.id, ["booster", "ship"].map((stage) => use(of(stage).filter((f) => f.scenario === s.id)))]));
       return {
         id, name, middle, runs, score: r1(mean(all)), booster: r1(mean(of("booster"))), ship: r1(mean(of("ship"))),
-        cells: by((list) => r1(mean(list))),
+        cells: by((list) => r1(mean(list))), spare: { booster: spare(of("booster")), ship: spare(of("ship")) },
         ends: by((list) => ["caught", "down", "lost", "struck"].map((o) => list.filter((f) => f.result.outcome === o).length)),
         paths: flights.map((f) => ({ s: f.scenario, b: f.trial.stage === "booster" ? 1 : 0, o: f.result.outcome, z: f.result.points, p: path(f.result.tape.rows) })),
       };

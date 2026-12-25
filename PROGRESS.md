@@ -56,6 +56,8 @@
 - [ ] Settle the catch limits. If they change, every saved controller has to fly again.
 - [ ] With the next version of the sim: round the engine positions in `sim/craft.js`. Their last digit differs between browsers and the bench, and
   Opus's code picks between engine pairs that tie exactly, so it can light another pair there. It changes scores, so fly everyone again.
+- [ ] With the next version of the sim, decide whether wasted fuel should cost points. Hovering is free now: a usual catch keeps about 30 t (booster) or 12 t
+  (ship), enough for 35 s or 25 s more. The site shows fuel left and hover time (Joe asked), outside the score. Scoring it means telling the models, so a rerun.
 - [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table, the landings and the fault desk are live, models only.
 - [ ] The GitHub issue form, and the Action that checks a trial and flies every saved controller through it.
 - [ ] VR: the PC game opens trials and tapes. Then WebXR, measured on a Quest.

@@ -83,3 +83,4 @@ footer{padding-bottom:56px!important}footer a{color:#fff}footer p{margin:0 0 10p
   .crew{grid-template-columns:1fr}.crew .who{display:grid;grid-template-columns:1fr auto;align-items:center}.crew .total{width:128px;grid-column:2;grid-row:1/3;margin:0}
 }
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.call{transition:none}}
+#spare{margin-top:clamp(36px,5vw,60px)}#spare table{width:100%;margin-top:18px;font-size:17px}#spare td{font-family:var(--num)}#spare td:first-child{font-family:inherit;font-weight:600}#spare th,#spare td{text-align:left}.fuel b{display:inline-block;width:3.2em;font-weight:400}.fuel i{display:inline-block;vertical-align:middle;width:min(180px,45%);height:6px;border-radius:3px;background:linear-gradient(90deg,#fff var(--v),#ffffff26 var(--v))}@media (max-width:700px){.fuel i{display:none}#spare table{font-size:15px}#spare th,#spare td{padding-left:4px;padding-right:4px;white-space:normal}}
