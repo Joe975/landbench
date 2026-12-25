@@ -40,6 +40,7 @@
   | Claude Haiku 5.5 | 34.0 | 17.3, 59.9, 24.7 | 3.4 | 101 | $1.11 |
   | Simple controller | 14.2 | | | 51 | |
   | Muse Glimmer 1.5 (local) | 14.0 | 7.7, 20.7, 13.7 | 7.6 | 24 | |
+  | Qwen3.8 Flash Next (local) | 8.7 | 9.8, 9.3, 6.9 | 6.9 | 0 | |
   | Qwen4 35B (local) | 8.4 | 9.1, 9.7, 6.3 | 5.2 | 5 | |
 
   Neon and Opus are 1.1 apart and their runs overlap, so three runs do not settle which is better. The same goes for Astra and Hydrogen, and for
@@ -48,16 +49,18 @@
   Haiku's first run, stopped by its $0.85 cap after 7 rounds with a score of 8.0, is replaced by three with the $12 cap.
 - **Local models** (`provider: "local"` in `bin/providers.js`): Qwen4 35B, Muse Glimmer 1.5 and Qwen3.8 Flash Next, asked for by Joe. Text only,
   131,072 tokens of context for everything, high effort, each model's own sampling settings. Their earlier thinking is not sent back, for want of room.
-  Running since 25 December 2026. They go on the site once each has three runs.
+  Run on 25 and 26 December 2026, three runs each, and on the site.
   Qwen4 35B caught 14 of 1,080, all in its third run. It seldom brakes in time, and practice did not help. Four of its 33 replies ran out of room before the code was whole.
   Muse Glimmer 1.5 caught 73 of 1,080, all in its second run, whose sixth version earned 38.3 in practice. That run was paused and carried on
   (`--resume`): a local model's conversation is all in the saved files.
+  Qwen3.8 Flash Next caught none of 1,080 and set one ship down. Its best version, in the first run, brakes but typically still hits the ground at 14 m/s.
+  Half of its 32 replies (16) ran out of room before the code was whole, all from the sixth reply on, so it really had about five tries a run. A run took a little over two hours.
 
 ## Next
 
 - [ ] Three told trials are too easy for a strong model: practice was perfect at once. Decide whether that is fine (the score is then a
   first try) or practice should be harder.
-- [ ] Finish the three local models, three runs each, and add them to the site.
+- [x] Finish the three local models, three runs each, and add them to the site.
 - [ ] Settle the catch limits. If they change, every saved controller has to fly again.
 - [ ] With the next version of the sim: round the engine positions in `sim/craft.js`. Their last digit differs between browsers and the bench, and
   Opus's code picks between engine pairs that tie exactly, so it can light another pair there. It changes scores, so fly everyone again.
