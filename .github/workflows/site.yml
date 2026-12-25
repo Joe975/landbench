@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: node --test test/site.test.js
-      - run: mkdir _site && cp -r site/* sim controllers _site/
+      - run: mkdir _site && cp -r site/* sim _site/
       - uses: actions/upload-pages-artifact@v3
       - id: pages
         uses: actions/deploy-pages@v4

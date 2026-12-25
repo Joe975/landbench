@@ -127,4 +127,4 @@ console.log(fly(trial, Controller));
 ## The site
 
 `site/` is the page. `node bin/results.js --salt-file=official.txt run-folder...` writes its data from saved runs. Every push to `main` puts
-it live. To see it here: `mkdir -p out && cp -r site sim controllers out/ && mv out/sim out/controllers out/site/`, then serve `out/site`.
+it live. To see it here: `mkdir -p out && cp -r site sim out/ && mv out/sim out/site/`, then serve `out/site`.

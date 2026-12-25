@@ -43,12 +43,13 @@ out the cost. Everything is saved as it happens: what was asked, each reply, eac
 
 ## The site
 
-`site/` is plain files with no build step. `.github/workflows/site.yml` copies `sim/` and `controllers/` in beside them, so the fault desk flies
-the bench's own sim in the page. `site/data.json` comes from `bin/results.js`.
+`site/` is plain files with no build step. `.github/workflows/site.yml` copies `sim/` in beside them, for the
+shape of the vehicle. `site/data.json` comes from `bin/results.js`.
 
 - Scores and flight paths come from the hidden landings. Their seeds, wind and events are left out.
 - The twelve landings to watch come from a public set (`salt: "show"`), flown for each model in the sandbox.
-- The fault desk flies only the two house controllers. Code a model wrote does not run in a visitor's browser.
+- The site is about models (Joe's call): `controllers/` is not on it. Nothing is flown in the page. The desk shows what goes wrong in the
+  landing being watched. The version that flew landings a visitor set up is in Git at `b74e37a`.
 
 ## Not done
 
