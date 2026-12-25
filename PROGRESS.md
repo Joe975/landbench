@@ -33,7 +33,7 @@
   | Simple controller | 14.2 | | 26.7 | 1.7 | 51 | |
   | Claude Haiku 5.5 | 8.0 | 2.4 | 1.3 | 14.7 | 0 | $0.94 |
 
-  Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on five scenarios for the booster and four for the ship.
+  Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on six scenarios for the booster and four for the ship.
   It loses its points on aborts (30 and 0), the booster losing two engines beside the tower (0), and the ship on low fuel (15).
   Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its cost cap.
 
