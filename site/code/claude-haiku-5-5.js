@@ -1,426 +1,373 @@
-// Flight controller for the booster and the ship.
-// Vertical: energy profile v^2 = 2G(h) with aerodynamic feedforward from the airspeed sensor,
-//           plus a catch gate that holds just above the arms until the lateral state is settled.
-// Lateral:  the centre of mass is steered (not the pins). Stopping-distance speed profile toward
-//           the catch point, limited by what the thrust tilt can do. Waypoint routing around the
-//           tower's shadow; repulsion from the tower column below the tower top.
-// Divert:   if the catch cannot be made, land upright on open ground at the nearest safe spot
-//           (outside keep-out circles and clear of solids). Tower abort goes to a zone.
-// Attitude: sqrt-P rate reference. Fins take the torque first (no sideways thrust); the gimbal
-//           takes only the residual, with its deflection capped so its sideways thrust stays
-//           within a few m/s^2 of the stage's mass.
-// Engines:  a count plus one shared throttle.
+// Flight controller for the booster and the ship: tower catch, with abort to a set-down zone.
+// Vertical: sink profile over height, free fall when slower than the profile, a hover gate while
+//           lateral error is large near the arms, and engine count with hysteresis.
+// Lateral:  linear position/velocity PD with a height-dependent speed cap, tilt caps that tighten
+//           near the arms, integral trim, and a keep-out ring around the tower.
+// Attitude: PD on body tilt, engine-offset torque cancelled from measured per-engine thrust,
+//           small integral term, torque shared between fins (dynamic pressure) and gimbal (thrust).
 
 const G = 9.81;
+const AP = 8.0;          // profile deceleration high up (m/s^2)
+const VF = 1.5;          // sink floor near the arms (m/s)
+const KP_LAT = 0.12;     // lateral position -> velocity command (1/s)
+const KD_LAT = 0.6;      // lateral velocity -> acceleration (1/s)
+const KI_LAT = 0.012;    // lateral integral gain (near the arms)
+const KPA = 1.2;         // attitude proportional gain (1/s^2 per rad)
+const KDA = 1.6;         // attitude rate gain (1/s)
+const KIA = 0.05;        // attitude integral gain
+const KDY = 1.0;         // roll-rate damping (1/s)
+const KYAW = 0.6;        // ship yaw alignment gain (1/s^2 per rad)
+const RING = 15;         // keep-out radius around the tower centre (m)
+const TOWER_TOP = 160;   // tower ring is active below this bottom height (m)
+const AMAX_UP = 35;      // cap on upward demand (m/s^2)
 
-function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
-function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-function crs(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function num(x) { return (typeof x === 'number' && isFinite(x)) ? x : 0; }
+function V3(a) {
+  if (Array.isArray(a)) return [num(a[0]), num(a[1]), num(a[2])];
+  if (a && typeof a === 'object') return [num(a.x), num(a.y), num(a.z)];
+  return [0, 0, 0];
+}
 function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
-function scl(a, k) { return [a[0] * k, a[1] * k, a[2] * k]; }
+function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function sc(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function cross(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
 function nrm(a) { return Math.sqrt(dot(a, a)); }
-function unit(a) {
-  const n = nrm(a);
-  return n > 1e-9 ? [a[0] / n, a[1] / n, a[2] / n] : [0, 1, 0];
+function unit(a) { const n = nrm(a); return n > 1e-9 ? sc(a, 1 / n) : [0, 1, 0]; }
+function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
+
+// Desired sink speed w(x) for height x above the arms, and its slope dw/dx.
+function profile(x) {
+  if (!(x > 0)) return [VF, 0];
+  const s = Math.sqrt(2 * AP * x);
+  const l = VF + 0.8 * x;
+  if (s < l) return s <= VF ? [VF, 0] : [s, AP / s];
+  return [l, 0.8];
 }
-function V3(v) {
-  if (!v) return [0, 0, 0];
-  if (Array.isArray(v) || ArrayBuffer.isView(v)) return [Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0];
-  return [Number(v.x) || 0, Number(v.y) || 0, Number(v.z) || 0];
-}
-function axesOf(att) {
-  if (!att) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  if (Array.isArray(att)) return [V3(att[0]), V3(att[1]), V3(att[2])];
-  return [V3(att.x), V3(att.y), V3(att.z)];
+
+// Upward acceleration demand. s = sink speed (positive when falling).
+// f < 1 scales the sink target down (hover gate); the feedforward is then dropped.
+function vertCmd(x, vy, f) {
+  const s = -vy;
+  let [w, dw] = profile(x);
+  if (f < 1) { w = w * f; dw = 0; }
+  const fade = w > 1e-3 ? clamp(s / w, 0, 1) : 0;
+  const aUp = dw * w * fade + (s - w);
+  return clamp(aUp, -G, AMAX_UP);
 }
 
 export class Controller {
   constructor(vehicle) {
-    this.veh = vehicle;
-    this.isBooster = vehicle.stage === 'booster';
-    this.n = vehicle.engines.length;
-    this.Fe = vehicle.engine.thrust;
-    this.com = vehicle.com;
-    this.dPins = vehicle.pins - vehicle.com;
-    this.Ig = vehicle.gyration2;
-    this.Ir = vehicle.roll_gyration2;
-    this.K = vehicle.fins;
-    this.drag = vehicle.drag;
+    const vh = this.vh = vehicle || {};
+    this.isBooster = vh.stage === 'booster';
+    this.nE = (Array.isArray(vh.engines) && vh.engines.length) ? vh.engines.length : (this.isBooster ? 13 : 3);
+    this.P = (vh.engine && num(vh.engine.thrust)) || 2.45e6;
+    this.gMax = ((vh.engine && num(vh.engine.gimbal)) || 0.2618) * 0.97;
+    this.com = num(vh.com);
+    this.Lp = num(vh.pins) - this.com;
+    const os = vh.open_side || [0.7071, 0, 0.7071];
+    const on = Math.hypot(num(os[0]), num(os[2])) || 1;
+    this.openDir = [num(os[0]) / on, num(os[2]) / on];
 
-    // Engine preference: centre engines first (short lever arm), then the outer ring.
-    const pref = this.isBooster ? [1, 0, 2, 5, 10, 3, 12, 7, 8, 6, 9, 4, 11] : [0, 1, 2];
-    this.order = pref.filter(i => i < this.n);
-    this.dead = new Array(this.n).fill(false);
-    this.cmdOn = new Array(this.n).fill(false);
-    this.onSince = new Array(this.n).fill(0);
-    this.nCur = 0;
-    this.intV = 0;
-    this.holdT = 0;
-    this.lastAccelUp = G;
-    this.tPrev = null;
-    this.t = 0;
-    this.aborted = false;
-    this.towerAbort = false;
-    this.divert = false;
-    this.divertSpot = null;
-    this.zone = null;
-    this.openSide = unit(vehicle.open_side || [0.7071, 0, 0.7071]);
-    this.zones = (vehicle.zones || []).map(z => ({ x: z.at[0], z: z.at[1], r: z.radius }));
-    this.keepOut = (vehicle.keep_out || []).map(k => ({ x: k.at[0], z: k.at[1], r: k.radius }));
-    this.solids = (vehicle.solids || []).map(so => ({
-      x: so.at[0], z: so.at[1], hx: so.half[0], hz: so.half[1], yaw: so.yaw || 0,
-    }));
+    let prio = this.isBooster ? [1, 2, 0, 4, 6, 8, 10, 12, 3, 5, 7, 9, 11] : [0, 1, 2];
+    prio = prio.filter(i => i < this.nE);
+    for (let i = 0; i < this.nE; i++) if (!prio.includes(i)) prio.push(i);
+    this.prio = prio;
 
-    // The tower: the tall solid nearest the catch point.
+    this.dead = new Array(this.nE).fill(false);
+    this.cmdOn = new Array(this.nE).fill(false);
+    this.onSince = new Array(this.nE).fill(null);
+    this.deadCount = 0;
+    this.maxDead = this.isBooster ? 4 : 2;
+
+    // tower centre (x, z) for the keep-out ring
     let tw = null;
-    for (const so of (vehicle.solids || [])) {
-      if (!so || !so.at || !(so.top >= 100)) continue;
-      const d = Math.hypot(so.at[0], so.at[1]);
-      if (d < 60 && (!tw || d < tw.d)) tw = { x: so.at[0], z: so.at[1], d: d };
+    for (const so of (vh.solids || [])) {
+      const nm = String(so.name || '');
+      if (/tower/i.test(nm) && !/other/i.test(nm) && Array.isArray(so.at)) { tw = so.at; break; }
     }
-    this.tower = tw || { x: -16.2635, z: -16.2635, d: 23 };
+    this.tower = tw ? [num(tw[0]), num(tw.length === 3 ? tw[2] : tw[1])] : [-16.2635, -16.2635];
 
-    this.last = {
-      engines: new Array(this.n).fill(false),
-      throttle: 0.4,
-      gimbal: [0, 0],
-      fins: [0, 0, 0],
-    };
+    this.lit = false;
+    this.nCur = 0;
+    this.lastDown = -10;
+    this.abort = false;
+    this.target = [0, 0];
+    this.Iacc = [0, 0];
+    this.Ia = [0, 0];
+    this.tPrev = null;
+    this.last = null;
   }
 
-  // Number of engines for a thrust demand F, reusing the current count when possible.
-  pickN(F, nH, cur) {
-    const Fe = this.Fe;
-    if (cur >= 1 && cur <= nH) {
-      const th = F / (cur * Fe);
-      if (th >= 0.45 && th <= 0.97) return cur;
-    }
-    let best = 0, bestS = Infinity;
-    for (let N = 1; N <= nH; N++) {
-      const th = F / (N * Fe);
-      if (th < 0.4 || th > 1.0) continue;
-      const sc = Math.abs(th - 0.7);
-      if (sc < bestS) { bestS = sc; best = N; }
-    }
-    if (best === 0) best = (F < 0.4 * Fe) ? 1 : nH;
-    return best;
-  }
-
-  // Thrust tilt allowed from vertical, by height above the target.
-  tiltMax(h, setdown) {
-    const top = this.isBooster ? 0.25 : 0.2;
-    let v = (h >= 30) ? top : 0.25;
-    if (setdown && h < 10) v = Math.max(v, 0.15);
-    return v;
-  }
-
-  // A landing spot is safe if it is clear of the keep-out circles and of the solids.
-  isSafe(x, z) {
-    for (const k of this.keepOut) {
-      if (Math.hypot(x - k.x, z - k.z) < k.r + 8) return false;
-    }
-    for (const so of this.solids) {
-      const dx = x - so.x, dz = z - so.z;
-      const c = Math.cos(so.yaw), sn = Math.sin(so.yaw);
-      const lx = dx * c + dz * sn, lz = -dx * sn + dz * c;
-      if (Math.abs(lx) < so.hx + 8 && Math.abs(lz) < so.hz + 8) return false;
-    }
-    return true;
-  }
-
-  // Nearest safe landing point to (x, z): the point itself if it is already safe.
-  findSafe(x, z) {
-    if (this.isSafe(x, z)) return [x, z];
-    let best = null, bd = Infinity;
-    for (const R of [72, 84, 96]) {
-      for (let k = 0; k < 24; k++) {
-        const a = k * Math.PI / 12;
-        const px = R * Math.cos(a), pz = R * Math.sin(a);
-        if (!this.isSafe(px, pz)) continue;
-        const d = Math.hypot(px - x, pz - z);
-        if (d < bd) { bd = d; best = [px, pz]; }
-      }
-    }
-    return best || [x, z];
+  _safe() {
+    return { engines: new Array(this.nE).fill(false), throttle: 0.4, gimbal: [0, 0], fins: [0, 0, 0] };
   }
 
   step(sensors) {
+    let out;
     try {
-      const out = this.compute(sensors || {});
-      this.last = out;
-      return out;
+      out = this._step(sensors || {});
     } catch (e) {
-      return this.last;
+      out = this.last || this._safe();
     }
+    this.last = out;
+    return out;
   }
 
-  compute(s) {
-    // ---- time ----
-    const t = (typeof s.time === 'number') ? s.time : (this.t + 0.02);
-    const dt = this.tPrev == null ? 0.02 : clamp(t - this.tPrev, 0.001, 0.2);
+  _step(s) {
+    const vh = this.vh, nE = this.nE, P = this.P, com = this.com, Lp = this.Lp;
+
+    // ---- time
+    const t = typeof s.time === 'number' ? s.time : (this.tPrev == null ? 0 : this.tPrev + 0.02);
+    const dt = this.tPrev == null ? 0.02 : clamp(t - this.tPrev, 0.001, 0.1);
     this.tPrev = t;
-    this.t = t;
 
-    // ---- state ----
-    const P = V3(s.position !== undefined ? s.position : (s.pos !== undefined ? s.pos : s.com));
-    const Vel = V3(s.velocity !== undefined ? s.velocity : s.vel);
-    const Om = V3(s.spin !== undefined ? s.spin : (s.omega !== undefined ? s.omega : s.angular_velocity));
-    const Va = V3(s.airspeed);
-    const [X, Y, Z] = axesOf(s.attitude);
+    // ---- state
+    const p = V3(s.position), v = V3(s.velocity), air = V3(s.airspeed), w = V3(s.spin);
+    const att = s.attitude || {};
+    const bx = V3(att.x), by = V3(att.y), bz = V3(att.z);
+    const m = Math.max(1000, num(s.mass) || (num(vh.dry) + num(s.fuel)));
     const engs = Array.isArray(s.engines) ? s.engines : [];
-    const mass = (typeof s.mass === 'number' && s.mass > 0) ? s.mass : (this.veh.dry + (s.fuel || 0));
-    const aboveArms = (typeof s.above_arms === 'number') ? s.above_arms : 1e3;
-    const com = this.com;
+    const thr = (i) => Math.max(0, num(engs[i] && engs[i].thrust));
+    let Tact = 0;
+    for (let i = 0; i < nE; i++) Tact += thr(i);
 
-    // ---- atmosphere and aerodynamic force (site axes) ----
-    const h = P[1];
-    const rho = Math.min(1.225, 1.3 * Math.exp(-Math.max(h, 0) / 7500));
-    const spd = nrm(Va);
-    const q = 0.5 * rho * spd * spd;
-    const qc = Math.min(q, 60000);
-    const qcEff = Math.max(qc, 50);
-    const vb = [dot(Va, X), dot(Va, Y), dot(Va, Z)];
-    const Fb = [
-      -0.5 * rho * spd * vb[0] * this.drag[0],
-      -0.5 * rho * spd * vb[1] * this.drag[1],
-      -0.5 * rho * spd * vb[2] * this.drag[2],
-    ];
-    const Fa = add(add(scl(X, Fb[0]), scl(Y, Fb[1])), scl(Z, Fb[2]));
-
-    // ---- engine health and thrust ----
-    let Ttot = 0;
-    const th = new Array(this.n).fill(0);
-    for (let i = 0; i < this.n; i++) {
-      const e = engs[i] || { on: false, thrust: 0 };
-      th[i] = Number(e.thrust) || 0;
-      Ttot += th[i];
-      if (this.cmdOn[i] && e.on && (t - this.onSince[i]) > 1.3 && th[i] < 2e5) {
-        this.dead[i] = true;
-      }
-    }
-    const healthy = this.order.filter(i => !this.dead[i]);
-    const nH = healthy.length;
-
-    // Torque offsets from engine positions (body x, z), from actual thrusts.
-    let tOffX = 0, tOffZ = 0;
-    for (let i = 0; i < this.n; i++) {
-      const engX = this.veh.engines[i][0], engZ = this.veh.engines[i][1];
-      tOffX += -engZ * th[i];
-      tOffZ += engX * th[i];
-    }
-
-    // ---- mode: tower abort, or a missed catch ----
-    if (s.tower_go === false) { this.aborted = true; this.towerAbort = true; }
-    if (aboveArms < -3.0) this.aborted = true;
-    const bottomY = P[1] - com * Y[1];
-
-    // Open-side coordinates: u along the open side, w across it (catch point at origin).
-    const oX = this.openSide[0], oZ = this.openSide[2];
-    const pX = oZ, pZ = -oX;
-    const uC = P[0] * oX + P[2] * oZ;
-    const wC = P[0] * pX + P[2] * pZ;
-
-    // Catch-mode quantities (pins are what the sim checks; the centre of mass is what we steer).
-    const Pp = add(P, scl(Y, this.dPins));
-    const Vp = add(Vel, scl(crs(Om, Y), this.dPins));
-    const pinsXZ = [Pp[0], Pp[2]];
-    const pinsVXZ = [Vp[0], Vp[2]];
-    const hCatch = Math.max(aboveArms, 0);
-
-    // ---- divert: give up the catch if the lateral error will not close in time ----
-    if (!this.aborted && !this.divert && hCatch < 120) {
-      const pinsErr = Math.hypot(pinsXZ[0], pinsXZ[1]);
-      const pinsVel = Math.hypot(pinsVXZ[0], pinsVXZ[1]);
-      if (pinsErr > 8 || (hCatch < 60 && pinsVel > 8)) this.divert = true;
-    }
-    const setdown = this.aborted || this.divert;
-    if (setdown && !this.towerAbort && !this.divertSpot) {
-      this.divertSpot = this.findSafe(P[0], P[2]);
-    }
-
-    // ---- lateral targets ----
-    const ctrlXZ = [P[0], P[2]];
-    const ctrlVXZ = [Vel[0], Vel[2]];
-    let hAlt, tgt;
-    if (!setdown) {
-      hAlt = hCatch;
-      tgt = [0, 0];
-      // Behind the tower line: fly to a waypoint on the open-side line 40 m across, then in.
-      if (uC < -5 && Math.abs(wC) < 60) {
-        const sg = wC >= 0 ? 1 : -1;
-        tgt = [pX * 40 * sg, pZ * 40 * sg];
-      }
-    } else {
-      hAlt = Math.max(bottomY, 0);
-      if (this.towerAbort) {
-        if (!this.zone) {
-          let best = null, bd = Infinity;
-          for (const z of this.zones) {
-            const d = Math.hypot(P[0] - z.x, P[2] - z.z);
-            if (d < bd) { bd = d; best = z; }
-          }
-          this.zone = best || { x: 0, z: 0, r: 0 };
+    // ---- dead engine detection: commanded on, but no thrust while the others produce
+    const tSince = (i) => (this.onSince[i] == null ? -1 : t - this.onSince[i]);
+    for (let i = 0; i < nE; i++) {
+      if (!this.cmdOn[i] || this.dead[i]) continue;
+      const age = tSince(i);
+      if (age < 1.2) continue;
+      let sum = 0, cnt = 0;
+      for (let j = 0; j < nE; j++) {
+        if (j !== i && this.cmdOn[j] && !this.dead[j] && tSince(j) > 1.2) {
+          sum += thr(j);
+          cnt++;
         }
-        tgt = [this.zone.x, this.zone.z];
+      }
+      const ti = thr(i);
+      const isDead = cnt > 0 ? (ti < 0.15 * (sum / cnt)) : (age > 1.5 && ti < 0.02 * P);
+      if (isDead && this.deadCount < this.maxDead) {
+        this.dead[i] = true;
+        this.deadCount++;
+      }
+    }
+
+    // ---- abort latch: nearest set-down zone
+    if (s.tower_go === false && !this.abort) {
+      this.abort = true;
+      let best = null, bd = Infinity;
+      for (const z of (vh.zones || [])) {
+        const at = Array.isArray(z.at)
+          ? (z.at.length === 3 ? [num(z.at[0]), num(z.at[2])] : [num(z.at[0]), num(z.at[1])])
+          : [0, 0];
+        const d = Math.hypot(at[0] - p[0], at[1] - p[2]);
+        if (d < bd) { bd = d; best = at; }
+      }
+      this.target = best || [0, 0];
+    }
+    const abort = this.abort;
+
+    // ---- heights
+    const hBottom = Math.max(0, p[1] - com * by[1]);
+    const hA = typeof s.above_arms === 'number' ? s.above_arms : hBottom;
+    const hh = abort ? hBottom : hA;
+    const vy = v[1];
+
+    // ---- pins position and velocity, lateral target and error
+    const Lpe = abort ? 0 : Lp;
+    const pinX = p[0] + Lpe * by[0];
+    const pinZ = p[2] + Lpe * by[2];
+    const pv = add(v, sc(cross(w, by), Lpe));
+    let tgt;
+    if (abort) tgt = this.target;
+    else {
+      const u = clamp(0.1 * hh, 0, 8);
+      tgt = [this.openDir[0] * u, this.openDir[1] * u];
+    }
+    const e = [pinX - tgt[0], pinZ - tgt[1]];
+    const en = Math.hypot(e[0], e[1]);
+    const vl = Math.hypot(pv[0], pv[2]);
+
+    // ---- ignition: light when the demand one engine-lag ahead needs thrust
+    const lead = 0.8;
+    const vp = vy - G * lead;
+    const hp = hh + vy * lead - 0.5 * G * lead * lead;
+    const Tpred = m * (G + vertCmd(Math.max(hp, 0), vp, 1));
+    const stopDist = vy * vy / 24 + 20;
+    const uprightOK = by[1] > 0.5;
+    if (!this.lit && ((Tpred > 0.2 * P && uprightOK) || hh < stopDist)) this.lit = true;
+
+    // ---- hover gate: do not descend through the arms while lateral error or drift is large
+    let f = 1;
+    if (!abort && this.lit && hh > 0 && hh < 20) {
+      f = clamp(1 - Math.max(0, en - 0.8) / 2 - Math.max(0, vl - 0.6) / 2, 0, 1);
+    }
+
+    // ---- vertical demand
+    const aUp = vertCmd(hh, vy, f);
+    const Ay = Math.max(G + aUp, 0.3 * G);
+
+    // ---- translational demand A (site axes): thrust direction and magnitude
+    let A;
+    if (!this.lit) {
+      A = [0, G, 0];
+      this.Iacc = [0, 0];
+    } else {
+      // integral trim near the arms
+      if (!abort && hh < 40 && en < 6) {
+        this.Iacc[0] = clamp(this.Iacc[0] + e[0] * dt, -40, 40);
+        this.Iacc[1] = clamp(this.Iacc[1] + e[1] * dt, -40, 40);
       } else {
-        tgt = this.divertSpot || [P[0], P[2]];
+        this.Iacc[0] *= (1 - 0.5 * dt);
+        this.Iacc[1] *= (1 - 0.5 * dt);
       }
-    }
 
-    // ---- lateral acceleration: stopping-distance speed profile ----
-    const tmax = this.tiltMax(hAlt, setdown);
-    const accelUp = Math.max(this.lastAccelUp, 4);
-    const amax = clamp(0.8 * tmax * accelUp, 0.5, 4);
-    const vcap = clamp(0.05 * hAlt + 2, 2, 12);
-    const ldx = ctrlXZ[0] - tgt[0], ldz = ctrlXZ[1] - tgt[1];
-    const dist = Math.hypot(ldx, ldz);
-    const vmag = Math.min(0.6 * Math.sqrt(2 * amax * dist), dist / 2, vcap);
-    const vd0 = dist > 1e-6 ? -ldx / dist * vmag : 0;
-    const vd2 = dist > 1e-6 ? -ldz / dist * vmag : 0;
-    let ax = 0.6 * (vd0 - ctrlVXZ[0]);
-    let az = 0.6 * (vd2 - ctrlVXZ[1]);
-    const amL = Math.hypot(ax, az);
-    const amMax = 1.5 * amax;
-    if (amL > amMax) { ax *= amMax / amL; az *= amMax / amL; }
+      // linear position law with a speed cap that shrinks toward the arms
+      const vmax = clamp(0.35 * hh, 0.4, 22);
+      let vd = [-KP_LAT * e[0], -KP_LAT * e[1]];
+      const vdn = Math.hypot(vd[0], vd[1]);
+      if (vdn > vmax) vd = [vd[0] * vmax / vdn, vd[1] * vmax / vdn];
 
-    // Keep clear of the tower column while the stage is below the tower top.
-    if (bottomY < 200) {
-      const rx = P[0] - this.tower.x, rz = P[2] - this.tower.z;
-      const d = Math.hypot(rx, rz);
-      if (d < 26 && d > 1e-3) {
-        const k = Math.min(10, 2 * (26 - d) + 1);
-        ax += rx / d * k;
-        az += rz / d * k;
+      // tower keep-out ring (centre of mass), active low down
+      const rT = [p[0] - this.tower[0], p[2] - this.tower[1]];
+      const rTn = Math.hypot(rT[0], rT[1]);
+      let nR = null;
+      if (hBottom < TOWER_TOP && rTn < RING && rTn > 1e-3) {
+        nR = [rT[0] / rTn, rT[1] / rTn];
+        const vr = vd[0] * nR[0] + vd[1] * nR[1];
+        if (vr < 0) vd = [vd[0] - vr * nR[0], vd[1] - vr * nR[1]];
       }
+
+      let a2 = [
+        KD_LAT * (vd[0] - pv[0]) - KI_LAT * this.Iacc[0],
+        KD_LAT * (vd[1] - pv[2]) - KI_LAT * this.Iacc[1],
+      ];
+      if (nR) {
+        const push = Math.min(4, 2 * (RING - rTn));
+        a2 = [a2[0] + push * nR[0], a2[1] + push * nR[1]];
+      }
+
+      // tilt caps: generous high up, tight at the catch (lean limit)
+      const maxTilt = hh > 12 ? 0.2 : hh > 4 ? 0.12 : 0.07;
+      const lim = Math.min(8, Math.tan(maxTilt) * Ay);
+      const an = Math.hypot(a2[0], a2[1]);
+      if (an > lim) a2 = [a2[0] * lim / an, a2[1] * lim / an];
+
+      A = [a2[0], Ay, a2[1]];
     }
 
-    // ---- catch gate: hold just above the arms until lateral state is settled ----
-    const leanAng = Math.acos(clamp(Y[1], -1, 1));
-    let hold = false;
-    if (!setdown && hAlt < 3.0) {
-      const comErr = Math.hypot(P[0], P[2]);
-      const comVel = Math.hypot(Vel[0], Vel[2]);
-      const pinsErr = Math.hypot(pinsXZ[0], pinsXZ[1]);
-      const ready = comErr < 1.0 && comVel < 0.8 && pinsErr < 2.0 && leanAng < 0.04;
-      if (ready) this.holdT = 0;
-      else if (this.holdT < 15) { hold = true; this.holdT += dt; }
-    }
-
-    // ---- vertical profile: v^2 = 2G(h), decel A(h) ----
-    let A = 0.5 * (nH * this.Fe / mass - G);
-    A = clamp(A, 3, 50);
-    if (nH === 0) A = 3;
-    const Aend = 3, h1 = 20;
-    let Gh, Ah;
-    if (hAlt <= h1) {
-      Gh = Aend * hAlt + (A - Aend) * hAlt * hAlt / (2 * h1);
-      Ah = Aend + (A - Aend) * hAlt / h1;
+    // ---- engine count (window keeps throttle roughly within 0.4..0.9)
+    let nAlive = 0;
+    for (let i = 0; i < nE; i++) if (!this.dead[i]) nAlive++;
+    nAlive = Math.max(1, nAlive);
+    const Treq = m * nrm(A);
+    let throttle = 0.4;
+    if (this.lit) {
+      const nLow = Math.max(1, Math.ceil(Treq / (0.9 * P)));
+      const nHigh = Math.max(1, Math.floor(Treq / (0.4 * P)));
+      if (this.nCur === 0) this.nCur = Math.min(nLow, nAlive);
+      else if (this.nCur < nLow) this.nCur = nLow;
+      else if (this.nCur > nHigh && t - this.lastDown > 0.2) {
+        this.nCur = nHigh;
+        this.lastDown = t;
+      }
+      this.nCur = clamp(this.nCur, 1, nAlive);
+      throttle = clamp(Treq / (this.nCur * P), 0.4, 1.0);
     } else {
-      Gh = h1 * (A + Aend) / 2 + A * (hAlt - h1);
-      Ah = A;
+      this.nCur = 0;
     }
-    const vSq = Math.sqrt(2 * Math.max(Gh, 0));
-    const vFloor = 0.7;
-    let vDes, aFF;
-    if (hold) {
-      vDes = clamp(-0.6 * (hAlt - 0.8), -0.4, 0.4);
-      aFF = 0;
-    } else if (vSq > vFloor) {
-      vDes = -vSq;
-      aFF = clamp(Ah * Vel[1] / vDes, -5, 80);
+
+    // ---- engine set: first nCur alive engines in priority order
+    const set = new Set();
+    for (const i of this.prio) {
+      if (set.size >= this.nCur) break;
+      if (!this.dead[i]) set.add(i);
+    }
+    const cmd = [];
+    for (let i = 0; i < nE; i++) {
+      const want = set.has(i);
+      if (want && !this.cmdOn[i]) { this.cmdOn[i] = true; this.onSince[i] = t; }
+      else if (!want && this.cmdOn[i]) { this.cmdOn[i] = false; this.onSince[i] = null; }
+      cmd.push(this.cmdOn[i]);
+    }
+
+    // ---- attitude: body y toward the demanded thrust direction
+    const dvec = unit(A);
+    const db = [dot(dvec, bx), dot(dvec, by), dot(dvec, bz)];
+    const wb = [dot(w, bx), dot(w, by), dot(w, bz)];
+    const eb = [db[2], 0, -db[0]];
+
+    if (this.lit && Math.abs(eb[0]) < 0.25 && Math.abs(eb[2]) < 0.25) {
+      this.Ia[0] = clamp(this.Ia[0] + eb[0] * dt, -2, 2);
+      this.Ia[1] = clamp(this.Ia[1] + eb[2] * dt, -2, 2);
     } else {
-      vDes = -vFloor;
-      aFF = 0;
+      this.Ia = [0, 0];
     }
-    const vErr = vDes - Vel[1];
-    if (this.nCur > 0) this.intV = clamp(this.intV + 0.15 * vErr * dt, -2, 2);
-    else this.intV = 0;
-    const aUp = aFF + 1.2 * vErr + this.intV;
 
-    // ---- required thrust vector (site): m(a + g) - aerodynamic force ----
-    let Fx = mass * ax - Fa[0];
-    let Fy = mass * (aUp + G) - Fa[1];
-    let Fz = mass * az - Fa[2];
+    const alphaX = KPA * eb[0] - KDA * wb[0] + KIA * this.Ia[0];
+    const alphaZ = KPA * eb[2] - KDA * wb[2] + KIA * this.Ia[1];
+    let alphaY = -KDY * wb[1];
 
-    if (Fy > 0) {
-      const lat = Math.hypot(Fx, Fz);
-      const lim = tmax * Fy;
-      if (lat > lim && lat > 1e-9) {
-        const k = lim / lat;
-        Fx *= k; Fz *= k;
+    // ship: turn the narrow side (body z) to face the wind (less lateral drag)
+    if (!this.isBooster && this.lit && by[1] > 0.8) {
+      const wind = sub(v, air);
+      const wn = Math.hypot(wind[0], wind[2]);
+      if (wn > 1.5) {
+        const phi = dot([wind[0] / wn, 0, wind[2] / wn], bx);
+        alphaY += KYAW * phi;
       }
     }
-    const Fmag = Math.hypot(Fx, Fy, Fz);
-    this.lastAccelUp = Fy / mass;
 
-    let noseDes = [0, 1, 0];
-    if (Fy > 0 && Fmag > 1e5) noseDes = unit([Fx, Fy, Fz]);
+    const Ixz = m * num(vh.gyration2);
+    const Iy = m * num(vh.roll_gyration2);
+    const tauDes = [Ixz * alphaX, Iy * alphaY, Ixz * alphaZ];
 
-    // ---- engine selection ----
-    const wantOn = (Fy > 0) && (this.nCur > 0 ? Fmag > 0.4e6 : Fmag > 0.6e6);
-    const N = (wantOn && nH > 0) ? this.pickN(Fmag, nH, this.nCur) : 0;
-    const chosen = healthy.slice(0, N);
-    const cmd = new Array(this.n).fill(false);
-    for (const i of chosen) cmd[i] = true;
-    for (let i = 0; i < this.n; i++) {
-      if (cmd[i] && !this.cmdOn[i]) this.onSince[i] = t;
-      this.cmdOn[i] = cmd[i];
+    // engine-offset torque: each engine at [ex, ez] twists by [-ez, 0, ex] * its thrust
+    const off = [0, 0, 0];
+    const eng = Array.isArray(vh.engines) ? vh.engines : [];
+    for (let i = 0; i < nE; i++) {
+      const pos = eng[i];
+      if (!pos) continue;
+      const Ti = thr(i);
+      off[0] += -num(pos[1]) * Ti;
+      off[2] += num(pos[0]) * Ti;
     }
-    this.nCur = N;
-    const throttle = N > 0 ? clamp(Fmag / (N * this.Fe), 0.4, 1.0) : 0.4;
+    const tau = [tauDes[0] - off[0], tauDes[1], tauDes[2] - off[2]];
 
-    // ---- attitude: desired angular acceleration (body x, z) ----
-    const e = crs(Y, noseDes);
-    const eb0 = dot(e, X), eb2 = dot(e, Z);
-    const emag = Math.hypot(eb0, eb2);
-    const ob0 = dot(Om, X), ob1 = dot(Om, Y), ob2 = dot(Om, Z);
-    const aLim = 0.3;
-    const wref = Math.min(Math.sqrt(2 * aLim * emag), emag);
-    const ref0 = emag > 1e-6 ? eb0 / emag * wref : 0;
-    const ref2 = emag > 1e-6 ? eb2 / emag * wref : 0;
-    let al0 = 2.5 * (ref0 - ob0);
-    let al2 = 2.5 * (ref2 - ob2);
-    const alM = Math.hypot(al0, al2);
-    if (alM > 0.8) { al0 *= 0.8 / alM; al2 *= 0.8 / alM; }
-
-    const Ix = mass * this.Ig;
-    const tauX = Ix * al0;
-    const tauZ = Ix * al2;
-
-    // ---- torque allocation: fins first, gimbal takes the residual ----
-    const needX = tauX - tOffX;
-    const needZ = tauZ - tOffZ;
-    const qF = qcEff * this.K;
-    const finX = clamp(needX / qF, -1, 1);
-    const finZ = clamp(needZ / qF, -1, 1);
-    const resX = needX - finX * qF;
-    const resZ = needZ - finZ * qF;
+    // ---- torque allocation: fins (dynamic pressure) first, gimbal takes the rest
+    const rho = Math.min(1.225, 1.3 * Math.exp(-Math.max(p[1], 0) / 7500));
+    const sp = nrm(air);
+    const q = 0.5 * rho * sp * sp;
+    const qc = Math.min(q, 60000);
+    const qF = num(vh.fins) * qc;
+    const Fy = 0.3 * qF + 0.05 * Tact;
+    const sG = Math.sin(this.gMax);
+    const Gauth = com * Tact * sG;
+    const Aax = qF + Gauth + 1;
+    const fx = clamp(tau[0] / Aax, -1, 1);
+    const fz = clamp(tau[2] / Aax, -1, 1);
+    const fy = clamp(tau[1] / (Fy + 1), -1, 1);
+    const remX = tau[0] - fx * qF;
+    const remZ = tau[2] - fz * qF;
 
     let gx = 0, gz = 0;
-    if (Ttot > 3e5) {
-      // Gimbal sideways thrust limited to about 4 m/s^2 of the stage's mass.
-      const gmax = Math.min(0.2618, 4.0 * mass / Ttot);
-      const sm = Math.sin(gmax);
-      let sz = -resX / (com * Ttot);
-      let sx = resZ / (com * Ttot);
-      const sMag = Math.hypot(sx, sz);
-      if (sMag > sm) { sx *= sm / sMag; sz *= sm / sMag; }
-      sz = clamp(sz, -sm, sm);
-      sx = clamp(sx, -sm, sm);
-      gz = Math.asin(sz);
+    if (Tact > 2e5) {
+      const sx = clamp(remZ / (com * Tact), -sG, sG);    // torque_z = com T sin(gx)
+      const sz = clamp(-remX / (com * Tact), -sG, sG);   // torque_x = -com T sin(gz)
       gx = Math.asin(sx);
+      gz = Math.asin(sz);
+      const gn = Math.hypot(gx, gz);
+      if (gn > this.gMax) { gx *= this.gMax / gn; gz *= this.gMax / gn; }
     }
-
-    // Roll damping with fins[1].
-    const tauY = mass * this.Ir * (-2.0 * ob1);
-    const gainY = 0.3 * qcEff * this.K + 0.05 * Ttot;
-    const finY = clamp(tauY / gainY, -1, 1);
 
     return {
       engines: cmd,
-      throttle: throttle,
-      gimbal: [clamp(gx, -0.2618, 0.2618), clamp(gz, -0.2618, 0.2618)],
-      fins: [finX, finY, finZ],
+      throttle,
+      gimbal: [gx, gz],
+      fins: [fx, fy, fz],
     };
   }
 }

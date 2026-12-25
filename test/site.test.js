@@ -9,10 +9,18 @@ import { Controller as Autopilot } from "../controllers/autopilot.js";
 
 const data = JSON.parse(readFileSync(new URL("../site/data.json", import.meta.url), "utf8"));
 
-test("every score on the site is the mean of its 360 landings", () => {
+test("every score on the site is the mean of three runs of 360 landings, and the middle run is the one shown", () => {
   for (const e of data.entries) {
     assert.equal(e.paths.length, 360, e.name);
-    assert.ok(Math.abs(e.paths.reduce((sum, p) => sum + p.z, 0) / 360 - e.score) < 0.051, e.name);
+    assert.equal(e.runs.length, 3, e.name);
+    assert.ok(Math.abs(e.runs.reduce((sum, r) => sum + r.score, 0) / 3 - e.score) < 0.11, e.name);
+    const shown = e.runs[e.middle];
+    assert.ok(Math.abs(e.paths.reduce((sum, p) => sum + p.z, 0) / 360 - shown.score) < 0.051, e.name);
+    assert.equal(e.paths.filter((p) => p.o === "caught").length, shown.caught, e.name);
+    assert.ok(e.runs.filter((r) => r.score >= shown.score).length >= 2 && e.runs.filter((r) => r.score <= shown.score).length >= 2, `${e.name}: not the middle run`);
+    const ends = Object.values(e.ends).flat();
+    assert.ok(ends.every((l) => l.reduce((a, b) => a + b) === 60), e.name);
+    assert.equal(ends.reduce((sum, l) => sum + l[0], 0), e.runs.reduce((sum, r) => sum + r.caught, 0), e.name);
   }
 });
 

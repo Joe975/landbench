@@ -10,7 +10,7 @@
 <nav aria-label="Sections"><a href="#leaders">Leaderboard</a><a href="#replay">Watch</a><a href="#scores">By scenario</a><a href="#trails">Every landing</a></nav></header>
 <main>
 <section id="leaders" class="wrap"><h1 id="head">Loading the results</h1>
-  <p class="lead">Each model is told how the vehicle works and shown three trials. Then its code flies 360 landings it was not told about. A catch is worth 100 points.</p>
+  <p class="lead">Each model is told how the vehicle works and shown three trials. Then its code flies 360 landings it was not told about. A catch is worth 100 points. Every model starts from nothing three times, and its score is the average.</p>
   <table id="lead"></table>
 </section>
 <section id="replay" aria-label="Replay of one landing">
@@ -37,19 +37,19 @@
   </div></div>
 </section>
 <section id="scores" class="wrap"><h2>Where the points came from</h2>
-  <p class="lead">Each dot is one landing: 20 booster landings on the outer ring, 20 ship landings on the inner ring. The number is the average points out of 100.</p>
+  <p class="lead">Each dot is one landing, from all three runs: 60 by the booster on the outer ring, 60 by the ship on the inner ring. The number is the average points out of 100.</p>
   <div class="key"><span class="k c">Caught, 100</span><span class="k d">Set down on open ground, 40 (100 in a zone after an abort)</span><span class="k x">Lost 10, or hit something 0</span></div>
   <div id="board"></div><div id="practice"></div>
   <details><summary>The same scores as a table</summary><div class="scroll"><table id="tab"></table></div></details>
 </section>
 <section id="trails" class="wrap"><h2>Every landing in one exposure</h2>
-  <p class="lead">The last 420 m of each path, seen from the side.</p>
+  <p class="lead">The last 420 m of each path, seen from the side, for the middle one of each model's three runs.</p>
   <div class="bar"><div id="stages" role="group" aria-label="Stage"><button data-b="1" aria-pressed="true">Booster</button><button data-b="0" aria-pressed="false">Ship</button></div><select id="scn" aria-label="Scenario"></select></div>
   <div class="key"><span class="k c">Caught</span><span class="k d">Set down on open ground</span><span class="k x">Lost, or hit something</span></div>
   <div id="shots"></div>
 </section>
 </main>
-<footer class="wrap"><p>Early results, from 25 December 2026. Each model has had one run, and a second could score differently. How exact a catch has to be is our estimate: if that changes, so will every score.</p><p><a href="https://github.com/Joe975/landbench">The sim, the scenarios and the brief are on GitHub.</a> Not connected with SpaceX. Many of the vehicle's numbers are estimates.</p></footer>
+<footer class="wrap"><p>Early results, from 25 December 2026. Each model has had three runs. Two models a few points apart could change places with three more. The code you can watch and set faults for is from each model's middle run.<span id="local" hidden> The local ones, Qwen and Muse Glimmer, ran on one graphics card as compressed copies that fit it, with less room to think, so the full models could score higher.</span> How exact a catch has to be is our estimate: if that changes, so will every score.</p><p><a href="https://github.com/Joe975/landbench">The sim, the scenarios and the brief are on GitHub.</a> Not connected with SpaceX. Many of the vehicle's numbers are estimates.</p></footer>
 <div id="tip"></div>
 <script src="scene.js"></script><script type="module" src="page.js"></script>
 </body></html>

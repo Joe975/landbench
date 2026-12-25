@@ -47,6 +47,7 @@ out the cost. Everything is saved as it happens: what was asked, each reply, eac
 fault desk flies the bench's own sim in the page. `site/data.json` comes from `bin/results.js`.
 
 - Scores and flight paths come from the hidden landings. Their seeds, wind and events are left out.
+- Each model's scores are the averages of its three runs. The paths, the landings to watch and the code in `site/code/` are from the run in the middle by score.
 - The twelve landings to watch come from a public set (`salt: "show"`), flown for each model in the sandbox.
 - The site is about models (Joe's call): `controllers/` is not on it.
 - The fault desk flies the code each model was scored on, from `site/code/`. `site/cage.js` keeps it in a worker, inside a frame with no origin

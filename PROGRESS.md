@@ -24,35 +24,36 @@
   So Joe agreed a bigger one: 90 km/h from 5 m above the arms. The autopilot catches all 200, the simple controller 15 of 100 boosters and no ships.
 - `scenarios/told.js`: the three trials a model is told about and practises on. It is scored on the nine.
 
-- **First scores,** 25 December 2026, one run each, high effort, the official salt. Live as early results at https://joe975.github.io/landbench/ (Joe agreed).
+- **Three runs each,** 25 December 2026, high effort, up to ten practice rounds, a $12 cap, the official salt. Live at
+  https://joe975.github.io/landbench/ (Joe agreed). Averages of three runs:
 
-  | | Score | First try | Booster | Ship | Caught | Cost |
-  |---|---|---|---|---|---|---|
-  | Claude Opus 5.6 | 86.1 | 84.4 | 96.7 | 75.6 | 270 | $1.59 |
-  | Reference autopilot | 83.3 | | 79.3 | 87.3 | 261 | |
-  | GPT-6.3 Astra | 82.0 | 7.2 | 89.6 | 74.4 | 266 | $1.66 |
-  | Gemini 4 Neon | 80.6 | 5.5 | 83.9 | 77.3 | 288 | $2.63 |
-  | Gemini 4 Hydrogen | 80.6 | 1.3 | 83.3 | 77.8 | 286 | $1.41 |
-  | Claude Sonnet 5.6 | 74.7 | 74.7 | 79.4 | 70.0 | 263 | $0.56 |
-  | GPT-6.2 Sol | 73.3 | 3.0 | 78.9 | 67.8 | 264 | $0.89 |
-  | GPT-6 Luna | 23.8 | 5.6 | 12.9 | 34.7 | 78 | $0.12 |
-  | Simple controller | 14.2 | | 26.7 | 1.7 | 51 | |
-  | Claude Haiku 5.5 | 8.0 | 2.4 | 1.3 | 14.7 | 0 | $0.94 |
+  | | Score | Runs | First try | Caught of 360 | Cost of a run |
+  |---|---|---|---|---|---|
+  | Gemini 4 Neon | 86.1 | 80.6, 87.6, 90.2 | 4.7 | 285 | $2.92 |
+  | Claude Opus 5.6 | 85.0 | 86.1, 92.0, 76.9 | 84.5 | 281 | $1.23 |
+  | Reference autopilot | 83.3 | | | 261 | |
+  | GPT-6.3 Astra | 82.4 | 82.0, 82.8, 82.5 | 5.8 | 278 | $1.68 |
+  | Gemini 4 Hydrogen | 81.9 | 80.6, 80.4, 84.8 | 2.7 | 277 | $1.93 |
+  | Claude Sonnet 5.6 | 77.1 | 74.7, 77.3, 79.2 | 71.6 | 266 | $0.83 |
+  | GPT-6.2 Sol | 74.1 | 73.3, 65.7, 83.4 | 19.7 | 257 | $0.64 |
+  | GPT-6 Luna | 34.7 | 23.8, 60.3, 20.0 | 4.5 | 122 | $0.12 |
+  | Claude Haiku 5.5 | 34.0 | 17.3, 59.9, 24.7 | 3.4 | 101 | $1.11 |
+  | Simple controller | 14.2 | | | 51 | |
 
-  Opus is the first to beat the autopilot. Its first version earned 98.3 in practice and its second 100. The second was caught less (270, from 283)
-  but hit the tower less too (13, from 48): short of fuel, it now leaves for open ground. The ship seldom gets there (low fuel 9.5, everything at once 31).
-  Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on six scenarios for the booster and four for the ship.
-  It loses its points on aborts (30 and 0), the booster losing two engines beside the tower (0), and the ship on low fuel (15).
-  Aborts split the models: the GPT and Gemini ones except Astra (71 and 75) score 10 or less. Neon and Hydrogen are caught most often.
-  Luna used all ten rounds; its best practice was 55, in round 8.
-  Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its $0.85 cost cap. Opus, GPT and Gemini had $12.
+  Neon and Opus are 1.1 apart and their runs overlap, so three runs do not settle which is better. The same goes for Astra and Hydrogen, and for
+  Luna and Haiku, whose runs differ by 40 points. Opus and Sonnet are the only ones whose first try flies: the others get there in practice.
+  Practice was perfect for every scored version of Opus in at most two replies, and those versions still differ by 15 points on the hidden landings.
+  Haiku's first run, stopped by its $0.85 cap after 7 rounds with a score of 8.0, is replaced by three with the $12 cap.
+- **Local models** (`provider: "local"` in `bin/providers.js`): Qwen4 35B, Muse Glimmer 1.5 and Qwen3.8 Flash Next, asked for by Joe. Text only,
+  131,072 tokens of context for everything, high effort, each model's own sampling settings. Their earlier thinking is not sent back, for want of room.
+  Running since 25 December 2026. They go on the site once each has three runs.
 
 ## Next
 
 - [ ] Three told trials are too easy for a strong model: practice was perfect at once. Decide whether that is fine (the score is then a
   first try) or practice should be harder.
-- [ ] Run Haiku again with the $12 cap the others had. Its $0.85 cap stopped it after 7 rounds.
-- [ ] Settle the catch limits, then the full set of models, three runs each.
+- [ ] Finish the three local models, three runs each, and add them to the site.
+- [ ] Settle the catch limits. If they change, every saved controller has to fly again.
 - [ ] With the next version of the sim: round the engine positions in `sim/craft.js`. Their last digit differs between browsers and the bench, and
   Opus's code picks between engine pairs that tie exactly, so it can light another pair there. It changes scores, so fly everyone again.
 - [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table, the landings and the fault desk are live, models only.

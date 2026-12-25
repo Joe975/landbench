@@ -1,1115 +1,1016 @@
 const G = 9.81;
 
-function clamp(x, lo, hi) {
-  return Math.max(lo, Math.min(hi, x));
-}
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const norm2 = (x, z) => Math.sqrt(x*x + z*z);
 
-function smooth(x) {
-  x = clamp(x, 0, 1);
-  return x * x * (3 - 2 * x);
-}
-
-function dot(a, b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross(a, b) {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0]
-  ];
-}
-
-function limit2(x, z, r) {
-  const d = Math.hypot(x, z);
-  if (d > r && d > 0) {
-    const f = r / d;
-    return [x * f, z * f];
+function limit2(x, z, limit) {
+  const n = norm2(x, z);
+  if (n > limit && n > 0) {
+    const k = limit/n;
+    return [x*k, z*k];
   }
   return [x, z];
 }
 
-function stopSpeed(distance, acceleration, gain) {
-  if (distance <= 0) return 0;
-  const transition = acceleration / (gain * gain);
-  if (distance < transition) return gain * distance;
-  return Math.sqrt(
-    2 * acceleration * distance -
-    acceleration * acceleration / (gain * gain)
-  );
+function smooth(x) {
+  x = clamp(x, 0, 1);
+  return x*x*(3-2*x);
+}
+
+function fromBody(a, x, y, z) {
+  return [
+    a.x[0]*x + a.y[0]*y + a.z[0]*z,
+    a.x[1]*x + a.y[1]*y + a.z[1]*z,
+    a.x[2]*x + a.y[2]*y + a.z[2]*z
+  ];
 }
 
 export class Controller {
   constructor(vehicle) {
     this.v = vehicle;
-    this.ship = vehicle.stage === "ship";
+    this.boost = vehicle.stage === "booster";
     this.dt = vehicle.step || 0.02;
-    this.n = vehicle.engines.length;
+    this.N = vehicle.engines.length;
+    this.full = vehicle.engine.thrust;
 
-    this.started = false;
-    this.burnTime = 0;
-    this.elapsed = 0;
+    this.d = vehicle.gyration2/vehicle.com;
+    this.pin = vehicle.pins-vehicle.com;
+
+    // catch_height is the altitude of the bottom of the upright
+    // vehicle at interception, not the altitude of the pins.
+    this.catchY = vehicle.catch_height+vehicle.com;
+
+    this.want = new Array(this.N).fill(false);
+    this.failed = new Array(this.N).fill(false);
+    this.since = new Array(this.N).fill(-100);
+    this.seen = new Array(this.N).fill(false);
+
+    this.lit = false;
+    this.lightTime = -100;
+    this.lastChange = -100;
+    this.overTime = 0;
+
     this.abort = false;
-    this.destination = [0, 0];
+    this.released = false;
+    this.zone = [0,0];
+    this.abortEnd = 0;
 
-    this.enabled = Array(this.n).fill(false);
-    this.dead = Array(this.n).fill(false);
-    this.onTime = Array(this.n).fill(0);
-    this.weakTime = Array(this.n).fill(0);
+    this.wind = null;
+    this.lastTime = null;
 
-    this.group = this.ship ? 3 : 5;
-    this.lastSwitch = -100;
-    this.highDemand = 0;
-
-    this.integral = 0;
-    this.lastTilt = [0, 0];
-    this.trim = [0, 0];
-    this.wind = [0, 0];
-    this.windInitialized = false;
-
-    this.lastArms = null;
-    this.armRate = 0;
-    this.gust = false;
-    this.alignmentDelay = 0;
-
-    this.k = vehicle.gyration2 / vehicle.com;
-    this.pin = vehicle.pins - vehicle.com;
-
-    this.pairs = [
-      [3, 8], [5, 10], [7, 12], [4, 9], [6, 11]
+    // Piecewise-linear braking acceleration versus distance
+    // remaining. Integrating it gives a continuous speed profile.
+    this.ramps = [
+      [6,10,1.25],
+      [24,52,3.25],
+      this.boost ? [115,255,37.5] : [120,275,6.7]
     ];
+
+    this.groundRamps = [
+      [0,7,1.65],
+      [22,48,2.85],
+      this.boost ? [115,255,37.5] : [120,275,6.7]
+    ];
+
+    // Nominal time to interception, used by horizontal guidance.
+    this.tableStep = 0.5;
+    this.timeTable = [0];
+    let old = this.profile(0).speed;
+
+    for (let i = 1; i <= 9000; ++i) {
+      const speed = this.profile(i*this.tableStep).speed;
+      this.timeTable.push(
+        this.timeTable[i-1] +
+        0.5*this.tableStep*(1/old+1/speed)
+      );
+      old = speed;
+    }
   }
 
-  // Height here is remaining travel to the catch, not altitude
-  // above ground. The low-speed portion is deliberately smooth.
+  integrateProfile(h, ramps, finalSpeed) {
+    h = Math.max(0,h);
+
+    let energy = finalSpeed*finalSpeed;
+    let accel = 0;
+
+    for (let i = 0; i < ramps.length; ++i) {
+      const r = ramps[i];
+      const x = h-r[0];
+      const width = r[1]-r[0];
+      if (x <= 0) continue;
+
+      if (x < width) {
+        accel += r[2]*x/width;
+        energy += r[2]*x*x/width;
+      } else {
+        accel += r[2];
+        energy += 2*r[2]*(x-0.5*width);
+      }
+    }
+
+    return {speed:Math.sqrt(energy),accel};
+  }
+
   profile(h) {
-    const slope = this.ship ? 0.19 : 0.23;
-    const aMax = this.ship ? 8.45 : 46;
-    const sink = this.abort ? 2.45 : 2.15;
-    const start = 6;
-    const width = 8;
-    const kneeV = aMax / slope;
-    const kneeH = start + width / 2 + (kneeV - sink) / slope;
-
-    if (h <= start) {
-      return { speed: sink, slope: 0 };
-    }
-
-    if (h < start + width) {
-      const x = h - start;
-      return {
-        speed: sink + slope * x * x / (2 * width),
-        slope: slope * x / width
-      };
-    }
-
-    if (h < kneeH) {
-      return {
-        speed: sink + slope * (h - start - width / 2),
-        slope
-      };
-    }
-
-    const speed = Math.sqrt(
-      kneeV * kneeV + 2 * aMax * (h - kneeH)
-    );
-    return { speed, slope: aMax / speed };
+    return this.integrateProfile(h,this.ramps,1.32);
   }
 
-  chooseZone(s) {
+  timeLeft(h) {
+    if (h <= 0) return 0;
+
+    const x = h/this.tableStep;
+    const i = Math.floor(x);
+    const n = this.timeTable.length-1;
+
+    if (i >= n) {
+      return this.timeTable[n] +
+        (h-n*this.tableStep)/this.profile(h).speed;
+    }
+
+    return this.timeTable[i] +
+      (x-i)*(this.timeTable[i+1]-this.timeTable[i]);
+  }
+
+  verticalReference(h) {
+    if (!this.abort) return this.profile(h);
+
+    if (this.released) {
+      return this.integrateProfile(h,this.groundRamps,2.05);
+    }
+
+    // During a diversion, descend toward a holding altitude
+    // until there is sufficient time to finish the lateral transfer.
+    const p = this.profile(h);
+    const hold = clamp(0.27*h,-4,4);
+
+    if (h < 13 && hold < p.speed) {
+      return {
+        speed:hold,
+        accel:hold > -4 ? 0.27*hold : 0
+      };
+    }
+
+    return p;
+  }
+
+  startAbort(s) {
+    this.abort = true;
+
     const v = this.v;
     const p = s.position;
     const u = s.velocity;
-    const high = p[1] > 230;
-    const look = high ? 6 : 3;
+    const open = v.open_side;
 
-    let bestScore = Infinity;
-    let best = [155, 165];
+    let best = [140,150];
+    let bestCost = Infinity;
 
-    for (const zone of v.zones) {
-      const dx = p[0] - zone.at[0];
-      const dz = p[2] - zone.at[1];
-      const d = Math.hypot(dx, dz);
+    for (let i = 0; i < v.zones.length; ++i) {
+      const zone = v.zones[i];
+      const cx = zone.at[0];
+      const cz = zone.at[1];
+      const r = Math.max(1,norm2(cx,cz));
+      const inset = Math.min(zone.radius*0.68,r*0.3);
 
-      const r = Math.min(d, zone.radius * (high ? 0.60 : 0.68));
-      const x = zone.at[0] + r * dx / Math.max(1, d);
-      const z = zone.at[1] + r * dz / Math.max(1, d);
+      const x = cx*(1-inset/r);
+      const z = cz*(1-inset/r);
+      const dx = x-p[0];
+      const dz = z-p[2];
+      const distance = norm2(dx,dz);
+      const length2 = Math.max(1,dx*dx+dz*dz);
 
-      let score = Math.hypot(
-        x - p[0] - look * u[0],
-        z - p[2] - look * u[2]
-      );
+      let cost = distance;
+      if (x*open[0]+z*open[2] < 0) cost += 28;
 
-      if (!high) {
-        const ax = x - p[0];
-        const az = z - p[2];
-        const l2 = ax * ax + az * az + 0.01;
+      for (let j = 0; j < v.solids.length; ++j) {
+        const b = v.solids[j];
 
-        for (const solid of v.solids) {
-          if (solid.top + v.com + 25 < p[1] && solid.top < 100)
-            continue;
+        const t = clamp(
+          ((b.at[0]-p[0])*dx+(b.at[1]-p[2])*dz)/length2,
+          0,1
+        );
 
-          const sx = solid.at[0] - p[0];
-          const sz = solid.at[1] - p[2];
-          const t = clamp((sx * ax + sz * az) / l2, 0, 1);
-          const clearance =
-            Math.hypot(sx - t * ax, sz - t * az) -
-            Math.hypot(solid.half[0], solid.half[1]) -
-            v.hull;
+        const ex = p[0]+t*dx-b.at[0];
+        const ez = p[2]+t*dz-b.at[1];
 
-          if (clearance < 8) {
-            score += 500 + 20 * (8 - clearance);
-          }
+        const c = Math.cos(b.yaw);
+        const sn = Math.sin(b.yaw);
+        const bx = Math.abs(c*ex+sn*ez)-b.half[0];
+        const bz = Math.abs(-sn*ex+c*ez)-b.half[1];
+
+        const clearance = norm2(Math.max(0,bx),Math.max(0,bz));
+
+        if (clearance < 14) {
+          cost += (14-clearance)*35;
         }
       }
 
-      for (const circle of v.keep_out) {
-        const clearance = Math.hypot(
-          x - circle.at[0], z - circle.at[1]
-        ) - circle.radius;
+      for (let j = 0; j < v.keep_out.length; ++j) {
+        const k = v.keep_out[j];
+        const clearance = norm2(x-k.at[0],z-k.at[1])-k.radius;
+        if (clearance < 12) cost += (12-clearance)*100;
+      }
 
-        if (clearance < 15) score += 500;
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = [x,z];
+      }
+    }
+
+    this.zone = best;
+
+    const dx = best[0]-p[0];
+    const dz = best[1]-p[2];
+    const distance = Math.max(1,norm2(dx,dz));
+    const away = -(dx*u[0]+dz*u[2])/distance;
+
+    const transfer = Math.sqrt(6*distance/3.15) +
+      clamp(away*0.45,-2,7) + (this.lit ? 0 : 2.5);
+
+    const descent = this.timeLeft(p[1]-v.com-31);
+
+    this.abortEnd = s.time+Math.max(5,transfer,descent-7);
+  }
+
+  selectEngine(i,on,time) {
+    if (this.want[i] === on) return;
+
+    this.want[i] = on;
+
+    if (on) {
+      this.since[i] = time;
+      this.seen[i] = false;
+    }
+  }
+
+  countWanted() {
+    let n = 0;
+    for (let i = 0; i < this.N; ++i) {
+      if (this.want[i]) ++n;
+    }
+    return n;
+  }
+
+  ignite(time) {
+    this.lit = true;
+    this.lightTime = time;
+    this.lastChange = time;
+
+    // Opposing outer-ring pairs give the booster a balanced
+    // landing configuration independent of its centre engines.
+    const indices = this.boost ?
+      [3,8,4,9,5,10,6,11] : [0,1,2];
+
+    for (let i = 0; i < indices.length; ++i) {
+      const j = indices[i];
+
+      if (j < this.N && !this.failed[j]) {
+        this.selectEngine(j,true,time);
+      }
+    }
+  }
+
+  checkEngines(s) {
+    let lost = false;
+
+    for (let i = 0; i < this.N; ++i) {
+      if (!this.want[i]) continue;
+
+      const t = s.engines[i].thrust;
+      const age = s.time-this.since[i];
+
+      if (age > this.v.engine.start_delay &&
+          t > 0.18*this.full) {
+        this.seen[i] = true;
+      }
+
+      const overdue = age > this.v.engine.start_delay+0.34;
+
+      if ((overdue || this.seen[i]) && t < 0.035*this.full) {
+        this.failed[i] = true;
+        this.selectEngine(i,false,s.time);
+        lost = true;
+      }
+    }
+
+    if (lost) {
+      this.lastChange = s.time;
+      this.overTime = 0;
+    }
+
+    return lost;
+  }
+
+  reduceTo(count,s,windBody) {
+    const active = [];
+
+    for (let i = 0; i < this.N; ++i) {
+      if (this.want[i] && !this.failed[i]) active.push(i);
+    }
+
+    if (count >= active.length || count < 1) return;
+
+    let bestScore = Infinity;
+    let bestMask = 0;
+
+    const end = 1 << active.length;
+    const windMag = norm2(windBody[0],windBody[1]);
+    const wx = windBody[0]/Math.max(1,windMag);
+    const wz = windBody[1]/Math.max(1,windMag);
+
+    for (let mask = 1; mask < end; ++mask) {
+      let n = 0;
+      let x = 0;
+      let z = 0;
+      let quality = 0;
+
+      for (let j = 0; j < active.length; ++j) {
+        if (!(mask & (1 << j))) continue;
+
+        ++n;
+        const i = active[j];
+        x += this.v.engines[i][0];
+        z += this.v.engines[i][1];
+        quality += s.engines[i].thrust/this.full;
+      }
+
+      if (n !== count) continue;
+
+      x /= count;
+      z /= count;
+
+      let score = x*x+z*z-0.004*quality;
+
+      if (!this.boost) {
+        // Minimize the steady lean required to counter wind.
+        score -= 0.95*clamp(windMag/8,0,1)*(x*wx+z*wz);
       }
 
       if (score < bestScore) {
         bestScore = score;
-        best = [x, z];
+        bestMask = mask;
       }
     }
 
-    this.destination = best;
+    for (let j = 0; j < active.length; ++j) {
+      if (!(bestMask & (1 << j))) {
+        this.selectEngine(active[j],false,s.time);
+      }
+    }
+
+    this.lastChange = s.time;
   }
 
-  monitorEngines(s) {
-    const dt = this.dt;
-    const F = this.v.engine.thrust;
+  addEngine(time) {
+    let x = 0;
+    let z = 0;
 
-    for (let i = 0; i < this.n; ++i) {
-      const thrust = Math.max(0, s.engines[i].thrust || 0);
-
-      if (this.enabled[i]) {
-        this.onTime[i] += dt;
-
-        if (this.onTime[i] > this.v.engine.start_delay + 0.13 &&
-            thrust < 0.105 * F) {
-          this.weakTime[i] += dt;
-        } else {
-          this.weakTime[i] = 0;
-        }
-
-        const confirmation = this.onTime[i] > 1.2 ? 0.055 : 0.12;
-        if (this.weakTime[i] > confirmation) {
-          this.dead[i] = true;
-        }
-      } else {
-        this.onTime[i] = 0;
-        this.weakTime[i] = 0;
+    for (let i = 0; i < this.N; ++i) {
+      if (this.want[i]) {
+        x += this.v.engines[i][0];
+        z += this.v.engines[i][1];
       }
     }
+
+    let best = -1;
+    let cost = Infinity;
+
+    for (let i = 0; i < this.N; ++i) {
+      if (this.want[i] || this.failed[i]) continue;
+
+      const e = this.v.engines[i];
+      const c = (x+e[0])*(x+e[0])+(z+e[1])*(z+e[1]);
+
+      if (c < cost) {
+        cost = c;
+        best = i;
+      }
+    }
+
+    if (best < 0) return false;
+
+    this.selectEngine(best,true,time);
+    this.lastChange = time;
+
+    return true;
   }
 
-  shipSubset(count, bx, bz, windForceX, windForceZ) {
-    const available = [];
+  engineControl(s,request,nominal,velocityError,windBody,dt) {
+    const lost = this.checkEngines(s);
 
-    for (let i = 0; i < this.n; ++i) {
-      if (!this.dead[i]) available.push(i);
-    }
+    let n = this.countWanted();
+    const minCount = this.boost ? 2 : 1;
 
-    if (available.length <= count) return available;
+    while (n < minCount && this.addEngine(s.time)) ++n;
 
-    let best = [];
-    let bestCost = Infinity;
+    if (n === 0) return 1;
 
-    for (let mask = 1; mask < (1 << this.n); ++mask) {
-      let ex = 0, ez = 0;
-      const indices = [];
-      let starts = 0;
-      let invalid = false;
+    const age = s.time-this.lightTime;
+    const stable = s.time-this.lastChange;
 
-      for (let i = 0; i < this.n; ++i) {
-        if ((mask & (1 << i)) === 0) continue;
-
-        if (this.dead[i]) {
-          invalid = true;
-          break;
-        }
-
-        indices.push(i);
-        ex += this.v.engines[i][0];
-        ez += this.v.engines[i][1];
-
-        if (!this.enabled[i]) ++starts;
-      }
-
-      if (invalid || indices.length !== count) continue;
-
-      ex /= count * this.v.com;
-      ez /= count * this.v.com;
-
-      const leanX = bx[0] * ex + bz[0] * ez - windForceX / G;
-      const leanZ = bx[1] * ex + bz[1] * ez - windForceZ / G;
-
-      const cost = leanX * leanX + leanZ * leanZ + 0.05 * starts;
-
-      if (cost < bestCost) {
-        bestCost = cost;
-        best = indices;
-      }
-    }
-
-    return best;
-  }
-
-  selectEngines(force, bx, bz, windForceX, windForceZ) {
-    const result = Array(this.n).fill(false);
-    if (!this.started) return result;
-
-    const F = this.v.engine.thrust;
-    const dt = this.dt;
-
-    const canSwitch = this.burnTime > 0.98 &&
-                      this.elapsed - this.lastSwitch > 0.50;
-
-    const previousGroup = this.group;
-
-    if (this.ship) {
-      let healthy = 0;
-      let running = 0;
-
-      for (let i = 0; i < this.n; ++i) {
-        if (!this.dead[i]) {
-          ++healthy;
-          if (this.enabled[i]) ++running;
-        }
-      }
-
-      this.group = Math.min(this.group, healthy);
-
-      if (canSwitch) {
-        if (this.group === 3 && force < 1.73 * F) {
-          this.group = 2;
-        } else if (this.group === 2 && force < 0.885 * F) {
-          this.group = 1;
-        }
-
-        if (force > this.group * F * 0.985 && this.group < healthy) {
-          this.highDemand += dt;
-
-          if (this.highDemand > 0.18 ||
-              force > this.group * F * 1.4) {
-            ++this.group;
-            this.highDemand = 0;
-          }
-        } else {
-          this.highDemand = 0;
-        }
-      }
-
-      if (this.group === previousGroup &&
-          running === this.group && this.group > 0) {
-        for (let i = 0; i < this.n; ++i) {
-          result[i] = this.enabled[i] && !this.dead[i];
-        }
-      } else {
-        const selected = this.shipSubset(
-          this.group, bx, bz, windForceX, windForceZ
-        );
-        for (const i of selected) result[i] = true;
-      }
+    if (request > n*this.full*1.035 &&
+        (nominal > n*this.full*0.93 || velocityError > 1)) {
+      this.overTime += dt;
     } else {
-      // Use matched opposite engines whenever possible.
-      const pairs = this.pairs.filter(
-        pair => !this.dead[pair[0]] && !this.dead[pair[1]]
+      this.overTime = Math.max(0,this.overTime-2*dt);
+    }
+
+    if (age > 0.85 &&
+        (this.overTime > 0.16 ||
+         (lost && request > n*this.full*0.97))) {
+      if (this.addEngine(s.time)) ++n;
+      this.overTime = 0;
+    } else if (age > 0.95 && stable > 0.46) {
+      let next = n;
+
+      if (this.boost) {
+        if (n > 6 && request < 1.22e6*n) {
+          next = 6;
+        } else if (n > 4 && request < 1.22e6*n) {
+          next = 4;
+        } else if (n > 2 && request < 4.45e6) {
+          next = 2;
+        }
+      } else {
+        if (n === 3 && request < 3.25e6) next = 2;
+        if (n === 2 && request < 2.16e6) next = 1;
+      }
+
+      if (next < n &&
+          nominal < next*this.full*0.975 &&
+          request < next*this.full*0.975) {
+        this.reduceTo(next,s,windBody);
+        n = this.countWanted();
+      }
+    }
+
+    let available = 0;
+
+    for (let i = 0; i < this.N; ++i) {
+      if (!this.want[i]) continue;
+
+      if (s.time-this.since[i] >= this.v.engine.start_delay-0.015 ||
+          s.engines[i].thrust > 0.08*this.full) {
+        ++available;
+      }
+    }
+
+    if (!available) available = n;
+
+    return clamp(
+      request/(this.full*Math.max(1,available)),
+      this.v.engine.min_throttle,1
+    );
+  }
+
+  aero(a,air,rho) {
+    const drag = this.v.drag;
+    const speed = Math.sqrt(dot(air,air));
+    const k = -0.5*rho*speed;
+
+    const x = k*dot(air,a.x)*drag[0];
+    const y = k*dot(air,a.y)*drag[1];
+    const z = k*dot(air,a.z)*drag[2];
+
+    return {
+      x,y,z,
+      site:fromBody(a,x,y,z),
+      speed
+    };
+  }
+
+  attitudeControl(s,desired,force,tx,tz,aero,q,mass,dt) {
+    const v = this.v;
+    const a = s.attitude;
+    const inertia = mass*v.gyration2;
+    const finTorque = Math.min(q,60000)*v.fins;
+    const engineTorque = force*v.com;
+    const maxG = v.engine.gimbal;
+
+    const wx = dot(s.spin,a.x);
+    const wy = dot(s.spin,a.y);
+    const wz = dot(s.spin,a.z);
+
+    const rateX = -wz;
+    const rateZ = wx;
+
+    let ex = dot(desired,a.x);
+    let ez = dot(desired,a.z);
+
+    const cosine = clamp(dot(desired,a.y),-1,1);
+    const sine = norm2(ex,ez);
+
+    if (sine > 1e-8) {
+      const scale = Math.atan2(sine,cosine)/sine;
+      ex *= scale;
+      ez *= scale;
+    }
+
+    const error = norm2(ex,ez);
+
+    const biasX = tx-v.pressure_centre*aero.x;
+    const biasZ = tz-v.pressure_centre*aero.z;
+    const bias = norm2(biasX,biasZ);
+
+    const maxTorque = finTorque+engineTorque*Math.sin(maxG);
+    const authority = Math.max(
+      0.012,(maxTorque-0.8*bias)/inertia
+    );
+
+    const finShare = finTorque/Math.max(1,maxTorque);
+    const braking = Math.max(
+      0.009,authority*(0.48+0.34*finShare)
+    );
+
+    const angleGain = 2.05+0.55*finShare;
+    const rateGain = 5.65+2.4*finShare;
+
+    // Angular stopping-distance envelope. It permits a rapid
+    // belly-flop recovery without a large terminal overshoot.
+    const corner = braking/(angleGain*angleGain);
+    let desiredRate;
+
+    if (error < corner) {
+      desiredRate = angleGain*error;
+    } else {
+      desiredRate = Math.sqrt(
+        Math.max(0,2*braking*(error-0.5*corner))
+      );
+    }
+
+    desiredRate = Math.min(desiredRate,1.05);
+
+    const scale = desiredRate/Math.max(1e-8,error);
+
+    let ax = rateGain*(scale*ex-rateX);
+    let az = rateGain*(scale*ez-rateZ);
+
+    const maxAccel = Math.max(
+      0.015,(maxTorque-0.35*bias)/inertia
+    );
+
+    [ax,az] = limit2(
+      ax,az,maxAccel*(0.91+0.09*finShare)
+    );
+
+    const requiredX = inertia*ax+biasX;
+    const requiredZ = inertia*az+biasZ;
+
+    let gx = 0;
+    let gz = 0;
+
+    if (engineTorque > 1000) {
+      const allocation = clamp(
+        engineTorque*Math.sin(maxG)/Math.max(1,0.75*finTorque),
+        0,1
       );
 
-      pairs.sort((a, b) => {
-        const aa = (this.enabled[a[0]] ? 1 : 0) +
-                   (this.enabled[a[1]] ? 1 : 0);
-        const bb = (this.enabled[b[0]] ? 1 : 0) +
-                   (this.enabled[b[1]] ? 1 : 0);
-        return bb - aa;
-      });
+      let sx = -requiredX*allocation/engineTorque;
+      let sz = -requiredZ*allocation/engineTorque;
 
-      this.group = Math.min(this.group, pairs.length);
+      [sx,sz] = limit2(sx,sz,Math.sin(maxG));
 
-      if (canSwitch) {
-        const down = [0, 0, 4.30e6, 6.65e6, 9.15e6, 11.65e6];
+      gx = Math.asin(clamp(sx,-1,1));
+      gz = Math.asin(clamp(sz,-1,1));
 
-        if (this.group > 1 && force < down[this.group]) {
-          --this.group;
-        }
-
-        if (force > 1.91 * F * this.group &&
-            this.group < pairs.length) {
-          this.highDemand += dt;
-
-          if (this.highDemand > 0.12) {
-            ++this.group;
-            this.highDemand = 0;
-          }
-        } else {
-          this.highDemand = 0;
-        }
-      }
-
-      for (let j = 0; j < this.group; ++j) {
-        result[pairs[j][0]] = true;
-        result[pairs[j][1]] = true;
-      }
-
-      let count = 2 * this.group;
-
-      if (count < 2 || force > count * F * 1.03) {
-        const order = [0, 1, 2, 3, 8, 5, 10, 7, 12, 4, 9, 6, 11];
-
-        for (const i of order) {
-          if (result[i] || this.dead[i]) continue;
-
-          result[i] = true;
-          ++count;
-
-          if (count >= 2 && count * F * 0.94 >= force) break;
-        }
-      }
-
-      // Do not discard the surviving member of a failed pair
-      // until replacement engines have completed ignition.
-      let ready = 0;
-
-      for (let i = 0; i < this.n; ++i) {
-        if (result[i] && this.enabled[i] &&
-            this.onTime[i] > this.v.engine.start_delay + 0.10) {
-          ++ready;
-        }
-      }
-
-      if (this.burnTime > 1.1 && ready < 2) {
-        for (let i = 0; i < this.n; ++i) {
-          if (this.enabled[i] && !this.dead[i] && !result[i] &&
-              this.onTime[i] > this.v.engine.start_delay + 0.10) {
-            result[i] = true;
-            ++ready;
-            if (ready >= 2) break;
-          }
-        }
-      }
+      [gx,gz] = limit2(gx,gz,maxG);
     }
 
-    if (this.group !== previousGroup) {
-      this.lastSwitch = this.elapsed;
-      this.highDemand = 0;
+    // Allocate the torque the rate-limited gimbal cannot yet
+    // generate to the aerodynamic controls.
+    const actual = s.gimbal;
+    const change = limit2(
+      gx-actual[0],gz-actual[1],v.engine.gimbal_rate*dt
+    );
+
+    const predictedX = actual[0]+change[0];
+    const predictedZ = actual[1]+change[1];
+
+    let fx = 0;
+    let fz = 0;
+
+    if (finTorque > 1) {
+      fx = clamp(
+        (requiredZ+engineTorque*Math.sin(predictedZ))/finTorque,
+        -1,1
+      );
+
+      fz = clamp(
+        -(requiredX+engineTorque*Math.sin(predictedX))/finTorque,
+        -1,1
+      );
     }
 
-    return result;
+    const rollTorque = 0.3*finTorque+0.05*force;
+
+    const fy = rollTorque > 1 ?
+      clamp(-4*wy*mass*v.roll_gyration2/rollTorque,-1,1) : 0;
+
+    return {
+      gimbal:[gx,gz],
+      fins:[fx,fy,fz]
+    };
   }
 
   step(s) {
     const v = this.v;
-    const dt = this.dt;
-    this.elapsed += dt;
 
+    const dt = this.lastTime === null ? this.dt :
+      clamp(s.time-this.lastTime,0.005,0.06);
+
+    this.lastTime = s.time;
+
+    const a = s.attitude;
     const p = s.position;
-    const u = s.velocity;
-    const air = s.airspeed;
+    const vel = s.velocity;
+    const n = a.y;
 
-    const X = s.attitude.x;
-    const Y = s.attitude.y;
-    const Z = s.attitude.z;
+    const mass = v.dry+Math.max(0,s.fuel);
+    const sink = -vel[1];
 
-    const w = s.spin;
-    const gy = s.gimbal || [0, 0];
+    if (!s.tower_go && !this.abort) this.startAbort(s);
 
-    this.monitorEngines(s);
+    const groundHeight = p[1]-v.com;
+    const catchHeight = p[1]-this.catchY;
+    const transferLeft = this.abortEnd-s.time;
 
-    if (s.tower_go === false && !this.abort) {
-      this.abort = true;
-      this.chooseZone(s);
-      this.integral = 0;
-      this.alignmentDelay = 0;
+    if (this.abort && !this.released) {
+      const dv = v.engine.exhaust*Math.log(mass/v.dry);
+
+      if (transferLeft < 5.8 ||
+          (dv < 105 && groundHeight < 80)) {
+        this.released = true;
+      }
     }
 
-    const nominalMass = v.dry + Math.max(0, s.fuel);
-    const m = 0.87 * nominalMass + 0.13 * (s.mass || nominalMass);
-    const I = m * v.gyration2;
-    const Ir = m * v.roll_gyration2;
+    // Use a smooth centre-of-mass reference during the flip,
+    // then the actual measured distance to the arms on approach.
+    let h;
+
+    if (this.abort) {
+      h = groundHeight-(this.released ? 0 : 31);
+    } else {
+      h = catchHeight;
+
+      if (Number.isFinite(s.above_arms) &&
+          Math.abs(s.above_arms-catchHeight) < 3) {
+        const weight = 1-smooth((catchHeight-12)/50);
+        h += weight*(s.above_arms-catchHeight);
+      }
+    }
 
     const rho = Math.min(
-      1.225, 1.3 * Math.exp(-Math.max(0, p[1]) / 7500)
+      1.225,1.3*Math.exp(-Math.max(0,p[1])/7500)
     );
 
-    const speed = Math.hypot(air[0], air[1], air[2]);
-    const q = 0.5 * rho * speed * speed;
-    const dragScale = 0.5 * rho * speed;
+    const aero = this.aero(a,s.airspeed,rho);
+    const q = 0.5*rho*aero.speed*aero.speed;
 
-    const ax = dot(air, X);
-    const ay = dot(air, Y);
-    const az = dot(air, Z);
-
-    const Fx = -dragScale * v.drag[0] * ax;
-    const Fy = -dragScale * v.drag[1] * ay;
-    const Fz = -dragScale * v.drag[2] * az;
-
-    const airUp = (Fx * X[1] + Fy * Y[1] + Fz * Z[1]) / m;
-    const finAuthority = Math.min(q, 60000) * v.fins;
-
-    let T = 0, momentX = 0, momentZ = 0;
-
-    for (let i = 0; i < this.n; ++i) {
-      const f = Math.max(0, s.engines[i].thrust || 0);
-      T += f;
-      momentX += f * v.engines[i][0];
-      momentZ += f * v.engines[i][1];
-    }
-
-    const windX = u[0] - air[0];
-    const windZ = u[2] - air[2];
-
-    if (!this.windInitialized) {
-      this.wind = [windX, windZ];
-      this.windInitialized = true;
-    }
-
-    const windAlpha = dt / (0.72 + dt);
-
-    this.wind[0] += windAlpha * (windX - this.wind[0]);
-    this.wind[1] += windAlpha * (windZ - this.wind[1]);
-
-    // Horizontal projections of the roll-preserving body axes.
-    const den = Math.max(0.08, 1 + Y[1]);
-
-    let bx = [
-      X[0] - X[1] * Y[0] / den,
-      X[2] - X[1] * Y[2] / den
+    const wind = [
+      vel[0]-s.airspeed[0],
+      vel[1]-s.airspeed[1],
+      vel[2]-s.airspeed[2]
     ];
 
-    let bz = [
-      Z[0] - Z[1] * Y[0] / den,
-      Z[2] - Z[1] * Y[2] / den
-    ];
+    if (!this.wind) this.wind = wind.slice();
 
-    const bxNorm = Math.hypot(bx[0], bx[1]);
+    const windLag = 1-Math.exp(-dt/0.18);
 
-    if (bxNorm > 0.01) {
-      bx[0] /= bxNorm;
-      bx[1] /= bxNorm;
+    for (let i = 0; i < 3; ++i) {
+      this.wind[i] += windLag*(wind[i]-this.wind[i]);
+    }
+
+    const windBody = [dot(wind,a.x),dot(wind,a.z)];
+
+    let force = 0;
+    let tx = 0;
+    let tz = 0;
+
+    for (let i = 0; i < this.N; ++i) {
+      const f = Math.max(0,s.engines[i].thrust);
+      const e = v.engines[i];
+
+      force += f;
+      tx += e[0]*f;
+      tz += e[1]*f;
+    }
+
+    const gx = s.gimbal[0];
+    const gz = s.gimbal[1];
+
+    const thrustDirection = fromBody(
+      a,Math.sin(gx),Math.cos(gx)*Math.cos(gz),Math.sin(gz)
+    );
+
+    const verticalThrust = force*thrustDirection[1];
+    const dragUp = aero.site[1]/mass;
+    const freeDown = G-dragUp;
+    const tau = v.engine.spool;
+
+    // Predict free fall through the ignition delay and equivalent
+    // engine spool-up delay before committing to the landing burn.
+    if (!this.lit) {
+      const lead = v.engine.start_delay+tau;
+      const futureH = h-sink*lead-0.5*freeDown*lead*lead;
+      const futureSink = sink+freeDown*lead;
+
+      const ignitionProfile = this.verticalReference(futureH);
+      const margin = this.boost ? 2.3 : 1.7;
+
+      if (futureSink >= ignitionProfile.speed-margin ||
+          futureH < 20) {
+        this.ignite(s.time);
+      }
+    }
+
+    // Vertical guidance in a lag-compensated velocity coordinate.
+    const measuredDown = freeDown-verticalThrust/mass;
+    const predictedH = h-tau*sink;
+    const predictedSink = sink+tau*measuredDown;
+
+    const ref = this.verticalReference(predictedH);
+    const velocityError = predictedSink-ref.speed;
+
+    const kv = 1.42+0.58*(1-smooth((h-15)/120));
+    const accelRequest = ref.accel+kv*velocityError;
+    const projection = Math.max(0.64,thrustDirection[1]);
+
+    let request = mass*(G+accelRequest-dragUp)/projection;
+    const nominal = Math.max(
+      0,mass*(G+ref.accel-dragUp)/projection
+    );
+
+    if (this.abort && !this.released && h < 4) {
+      request = Math.min(request,mass*16.2/projection);
+    }
+
+    let throttle = 1;
+
+    if (this.lit) {
+      throttle = this.engineControl(
+        s,Math.max(0,request),nominal,velocityError,windBody,dt
+      );
+    }
+
+    // Guide the point I/(m*com) above the centre of mass.
+    // Gimbal force and angular acceleration cancel to first order
+    // at this point, avoiding wrong-way lateral feedback.
+    const wx = dot(s.spin,a.x);
+    const wz = dot(s.spin,a.z);
+
+    const ndx = -wz*a.x[0]+wx*a.z[0];
+    const ndz = -wz*a.x[2]+wx*a.z[2];
+
+    const px = p[0]+this.d*n[0];
+    const pz = p[2]+this.d*n[2];
+
+    const vx = vel[0]+this.d*ndx;
+    const vz = vel[2]+this.d*ndz;
+
+    const tgo = this.timeLeft(Math.max(0,h));
+
+    const time = this.abort ?
+      Math.max(4.2,transferLeft) :
+      Math.max(4.35,tgo-8.8);
+
+    // Short wind extrapolation anticipates the torque and lateral
+    // acceleration from a gust that is still building.
+    let futureAero = aero;
+    const predictedWind = wind.slice();
+
+    if (h < 75 || (this.abort && groundHeight < 90)) {
+      const leadWeight = this.abort ?
+        0.7 : 1-smooth((h-14)/50);
+
+      let dwx = 2*(wind[0]-this.wind[0])*leadWeight;
+      let dwz = 2*(wind[2]-this.wind[2])*leadWeight;
+
+      [dwx,dwz] = limit2(dwx,dwz,8.5);
+
+      predictedWind[0] += dwx;
+      predictedWind[2] += dwz;
+
+      futureAero = this.aero(a,[
+        s.airspeed[0]-dwx,
+        s.airspeed[1],
+        s.airspeed[2]-dwz
+      ],rho);
+    }
+
+    const cpRatio = v.pressure_centre/v.com;
+
+    const airX = (
+      futureAero.site[0]+
+      cpRatio*(futureAero.site[0]-futureAero.y*n[0])
+    )/mass;
+
+    const airZ = (
+      futureAero.site[2]+
+      cpRatio*(futureAero.site[2]-futureAero.y*n[2])
+    )/mass;
+
+    let offsetX = 0;
+    let offsetZ = 0;
+
+    if (force > 50000) {
+      const off = fromBody(a,tx/force,0,tz/force);
+      offsetX = off[0]/v.com;
+      offsetZ = off[2]/v.com;
+    }
+
+    const windForce = this.aero(
+      a,[-predictedWind[0],0,-predictedWind[2]],rho
+    );
+
+    const windX = (
+      windForce.site[0]+
+      cpRatio*(windForce.site[0]-windForce.y*n[0])
+    )/mass;
+
+    const windZ = (
+      windForce.site[2]+
+      cpRatio*(windForce.site[2]-windForce.y*n[2])
+    )/mass;
+
+    const equilibriumX = offsetX-windX/G;
+    const equilibriumZ = offsetZ-windZ/G;
+    const equilibriumMagnitude = norm2(equilibriumX,equilibriumZ);
+
+    const landingTrim = limit2(
+      equilibriumX,equilibriumZ,0.051
+    );
+
+    let goalX = 0;
+    let goalZ = 0;
+
+    if (this.abort) {
+      goalX = this.zone[0];
+      goalZ = this.zone[1];
     } else {
-      bx = [1, 0];
-    }
+      // Account for the difference between the guided point and
+      // the actual capture pins at the predicted landing attitude.
+      const pinCorrection = this.pin-this.d;
+      const blend = 1-smooth((h-12)/55);
 
-    const handedness = bx[0] * bz[1] - bx[1] * bz[0] >= 0 ? 1 : -1;
-    bz = [-handedness * bx[1], handedness * bx[0]];
+      goalX = -pinCorrection*landingTrim[0]*blend;
+      goalZ = -pinCorrection*landingTrim[1]*blend;
 
-    const dY = cross(w, Y);
-    const k = this.k;
-
-    // The centre of percussion removes the initial wrong-way
-    // acceleration that a gimbal command produces at the COM.
-    const px = p[0] + k * Y[0];
-    const pz = p[2] + k * Y[2];
-    const vx = u[0] + k * dY[0];
-    const vz = u[2] + k * dY[2];
-
-    // catch_height is the altitude of the BOTTOM of the upright
-    // hull at capture. The actual pins arrive at about 128 m.
-    //
-    // Use the upright reference during the flip and the directly
-    // measured remaining pin travel for the terminal approach.
-    const hGround = p[1] - v.com;
-    const uprightCatch = hGround - v.catch_height;
-
-    const measuredCatch = Number.isFinite(s.above_arms)
-      ? s.above_arms
-      : uprightCatch + this.pin * (Y[1] - 1);
-
-    const heightBlend = smooth((180 - uprightCatch) / 120);
-
-    const hCatch = uprightCatch +
-      heightBlend * (measuredCatch - uprightCatch);
-
-    const h = this.abort ? hGround : hCatch;
-    const down = -u[1];
-
-    // Predict the coast through ignition delay and thrust rise.
-    if (!this.started) {
-      const delay = v.engine.start_delay + v.engine.spool * 0.92;
-      const coastA = airUp - G;
-
-      const futureH = h - down * delay +
-                      0.5 * coastA * delay * delay;
-
-      const futureDown = down - coastA * delay;
-      const intercept = this.profile(futureH).speed;
-
-      const ready = !this.ship || Y[1] > 0.68 ||
-                    this.elapsed > 3.85 || h < 750;
-
-      if (ready &&
-          (futureDown >= intercept - (this.ship ? 1.2 : 2.0) ||
-           h < (this.ship ? 700 : 900))) {
-        this.started = true;
-        this.burnTime = 0;
-        this.lastSwitch = this.elapsed;
-      }
-    }
-
-    if (this.started) this.burnTime += dt;
-
-    const prof = this.profile(h);
-    let desiredDown = prof.speed;
-    let slope = prof.slope;
-
-    let destX = this.destination[0];
-    let destZ = this.destination[1];
-
-    if (!this.abort) {
-      const standoff = 7 * smooth(
-        Math.log(Math.max(38, h) / 38) / Math.log(205 / 38)
-      );
-
-      destX = v.open_side[0] * standoff;
-      destZ = v.open_side[2] * standoff;
-
-      // If lateral recovery is running substantially behind the
-      // nominal approach, buy time above the catch envelope.
-      const horizontalSpeed = Math.hypot(vx, vz);
-      const horizontalDistance = Math.hypot(px, pz);
-
-      if (h > 9 && h < 95 && this.started) {
-        const positionLag = smooth(
-          (horizontalDistance - 2.8 - 0.14 * h) / 8
+      if (equilibriumMagnitude > 0.055 && h < 18) {
+        const excess = Math.min(
+          0.75,(equilibriumMagnitude-0.055)*G*0.90
         );
 
-        const speedLag = smooth(
-          (horizontalSpeed - 1.4 - 0.055 * h) / 3.5
-        );
+        const weight = 1-smooth((h-8)/10);
 
-        const fuelTime = s.fuel * v.engine.exhaust / (m * G);
-        const available = smooth(
-          (fuelTime - (this.ship ? 9 : 12)) / 5
-        );
-
-        const requestedDelay =
-          Math.max(positionLag, speedLag) * available;
-
-        const tau = requestedDelay > this.alignmentDelay ? 0.28 : 0.75;
-
-        this.alignmentDelay += dt / (tau + dt) *
-          (requestedDelay - this.alignmentDelay);
-
-        const reducedSpeed = Math.max(
-          0.65, 0.15 * Math.max(0, h - 13)
-        );
-
-        if (reducedSpeed < desiredDown) {
-          desiredDown += this.alignmentDelay *
-            (reducedSpeed - desiredDown);
-
-          slope += this.alignmentDelay * (0.15 - slope);
-        }
-      } else {
-        this.alignmentDelay *= 0.96;
-      }
-
-      // Shorten exposure to the last-moment crosswind while
-      // retaining substantial margin below the sink-rate limit.
-      if (h < 6.5 && Math.hypot(windX, windZ) > 8) {
-        this.gust = true;
-      }
-
-      if (this.gust) {
-        desiredDown += 0.50 * smooth((6.5 - h) / 2.1);
-      }
-
-      let arms = null;
-
-      if (typeof s.arms === "number") {
-        arms = Math.abs(s.arms);
-      } else if (Array.isArray(s.arms) && s.arms.length) {
-        arms = 0;
-        for (const a of s.arms) {
-          if (typeof a === "number") {
-            arms = Math.max(arms, Math.abs(a));
-          }
-        }
-      }
-
-      if (arms !== null) {
-        if (this.lastArms !== null) {
-          const rate = (this.lastArms - arms) / dt;
-          this.armRate += 0.16 * (rate - this.armRate);
-        }
-
-        this.lastArms = arms;
-
-        if (h < 7 && h > 0.25 &&
-            arms > v.catch.arms + 0.012 && this.armRate > 0.025) {
-          const remaining =
-            (arms - v.catch.arms) / this.armRate + 0.22;
-
-          if (remaining > 0.15) {
-            desiredDown = Math.min(
-              desiredDown, Math.max(0.85, h / remaining)
-            );
-          }
-        }
+        goalX += weight*excess*equilibriumX/equilibriumMagnitude;
+        goalZ += weight*excess*equilibriumZ/equilibriumMagnitude;
       }
     }
 
-    const toX = destX - px;
-    const toZ = destZ - pz;
-    const range = Math.hypot(toX, toZ);
+    // Cubic rendezvous guidance, transitioning to an ordinary
+    // damped position controller during the final approach.
+    let ux = 6*(goalX-px)/(time*time)-4*vx/time;
+    let uz = 6*(goalZ-pz)/(time*time)-4*vz/time;
 
-    if (this.abort && h < 310 && this.started) {
-      const along = (vx * toX + vz * toZ) / Math.max(1, range);
-      const across = Math.abs(vx * toZ - vz * toX) /
-                     Math.max(1, range);
+    const open = v.open_side;
 
-      const a = this.ship ? 2.45 : 2.65;
+    if (!this.abort && tgo > 11.7) {
+      const along = px*open[0]+pz*open[2];
+      const alongSpeed = vx*open[0]+vz*open[2];
 
-      const maneuverTime = Math.max(
-        0, (Math.sqrt(2 * along * along + 4 * a * range) - along) / a
-      ) + 0.25 * across;
+      const standoff = 10*smooth((tgo-13)/3.5);
 
-      const needsDivert = range > 19 || Math.hypot(vx, vz) > 5;
+      // Reach the open side while still safely above the tower.
+      // A shallower position gain begins braking earlier on a
+      // fast approach from behind the tower.
+      const positionGain = this.boost ? 0.265 : 0.212;
+      const speedGain = this.boost ? 1.08 : 1.04;
 
-      if (needsDivert) {
-        const time = Math.max(2, maneuverTime + 1.5);
-        const safeSpeed = (h - 3) / time;
+      const safe = -speedGain*alongSpeed -
+        positionGain*(along-standoff);
 
-        if (safeSpeed < desiredDown) {
-          desiredDown = Math.max(-3.5, safeSpeed);
-          slope = 1 / time;
-        }
+      const current = ux*open[0]+uz*open[2];
 
-        if (range > 65 && h < 15) {
-          desiredDown = Math.min(
-            desiredDown, Math.max(-3.5, 0.46 * (h - 12))
-          );
+      const correction = Math.max(0,safe-current)*
+        smooth((tgo-11.7)/2.7);
 
-          slope = 0.46;
-        }
+      ux += correction*open[0];
+      uz += correction*open[2];
+    }
+
+    if (this.abort && groundHeight < 170) {
+      for (let i = 0; i < v.solids.length; ++i) {
+        const b = v.solids[i];
+        if (groundHeight > b.top+15) continue;
+
+        const dx = px-b.at[0];
+        const dz = pz-b.at[1];
+        const r = Math.max(0.1,norm2(dx,dz));
+
+        const clearance = r-Math.max(b.half[0],b.half[1])-v.hull;
+
+        if (clearance > 23) continue;
+
+        const radial = (vx*dx+vz*dz)/r;
+
+        const repel = clamp(
+          0.22*(15-clearance)-0.82*radial,0,4.2
+        )*smooth((23-clearance)/9);
+
+        ux += repel*dx/r;
+        uz += repel*dz/r;
       }
-
-      const fuelTime = s.fuel * v.engine.exhaust / (m * G);
-
-      if (fuelTime < 6 && h > 4) {
-        desiredDown = Math.max(
-          desiredDown,
-          Math.min(prof.speed, h / Math.max(1.5, fuelTime - 1))
-        );
-      }
     }
 
-    const speedError = down - desiredDown;
-    const verticalGain = h < 45 ? 1.85 : 1.48;
+    const accLimit = this.abort ?
+      4.1 : 3.45+2.25*smooth((h-110)/300);
 
-    if (this.started && this.burnTime > 2 && h < 65 &&
-        Math.abs(speedError) < 1.5) {
-      this.integral = clamp(
-        this.integral + 0.57 * speedError * dt, -0.65, 0.65
-      );
-    } else {
-      this.integral *= 0.994;
-    }
+    [ux,uz] = limit2(ux,uz,accLimit);
 
-    let verticalAccel =
-      slope * down + verticalGain * speedError + this.integral;
+    const nominalPower = Math.max(6.7,G+ref.accel-dragUp);
+    const actualPower = force/mass*Math.cos(gx)*Math.cos(gz);
 
-    if (this.abort && h < 20 && range > 55) {
-      verticalAccel = Math.max(
-        verticalAccel,
-        clamp(
-          down * Math.max(0, down) / (2 * Math.max(1, h - 3)),
-          0, 13
-        )
-      );
-    }
-
-    const directionUp =
-      Y[1] * Math.cos(gy[0]) * Math.cos(gy[1]) +
-      X[1] * Math.sin(gy[0]) +
-      Z[1] * Math.sin(gy[1]);
-
-    let forceRequest = m * (G + verticalAccel - airUp) /
-                       Math.max(0.52, directionUp);
-
-    forceRequest = Math.max(0, forceRequest);
-
-    // Estimate steady crosswind loading for engine trim selection.
-    const windScale = 1 + Math.max(0, p[1]) / v.wind_scale;
-
-    const wx = this.wind[0] / windScale;
-    const wz = this.wind[1] / windScale;
-
-    const windSpeed = Math.hypot(wx, wz, 2.2);
-
-    const wbx = wx * bx[0] + wz * bx[1];
-    const wbz = wx * bz[0] + wz * bz[1];
-
-    const windFactor = 0.5 * 1.225 * windSpeed *
-                       (1 + v.pressure_centre / v.com) / m;
-
-    const wxForce = windFactor *
-      (v.drag[0] * wbx * bx[0] + v.drag[2] * wbz * bz[0]);
-
-    const wzForce = windFactor *
-      (v.drag[0] * wbx * bx[1] + v.drag[2] * wbz * bz[1]);
-
-    const engines = this.selectEngines(
-      forceRequest, bx, bz, wxForce, wzForce
+    const power = Math.max(
+      6.5,
+      0.72*nominalPower+
+      0.28*clamp(actualPower,0.65*nominalPower,1.35*nominalPower)
     );
 
-    let count = 0;
-    let availableCount = 0;
-    let ex = 0, ez = 0;
+    let noseX = offsetX+(ux-airX)/power;
+    let noseZ = offsetZ+(uz-airZ)/power;
 
-    for (let i = 0; i < this.n; ++i) {
-      if (!engines[i]) continue;
+    let leanLimit;
 
-      ++count;
-      ex += v.engines[i][0];
-      ez += v.engines[i][1];
+    if (this.abort) {
+      leanLimit = 0.345;
 
-      if (this.enabled[i] &&
-          this.onTime[i] >= v.engine.start_delay - dt) {
-        ++availableCount;
+      if (this.released) {
+        leanLimit = 0.12+0.225*smooth(groundHeight/17);
       }
+    } else {
+      // Reserve sufficient angular stopping distance to arrive
+      // inside the capture lean constraint, even during a gust.
+      leanLimit = clamp(
+        0.0495+0.037*Math.pow(Math.max(0,tgo-0.70),2),
+        0.0495,0.305
+      );
     }
 
-    if (count > 0) {
-      ex /= count * v.com;
-      ez /= count * v.com;
+    [noseX,noseZ] = limit2(noseX,noseZ,leanLimit);
+
+    // Aerodynamic steering on the booster; immediate upright
+    // recovery on the ship before blending in powered guidance.
+    let coastX = 0;
+    let coastZ = 0;
+
+    if (this.boost) {
+      const remaining = Math.max(10,tgo-8.5);
+
+      const targetX = this.abort ? this.zone[0] : 0;
+      const targetZ = this.abort ? this.zone[1] : 0;
+
+      let cruiseX = (targetX-p[0])/remaining;
+      let cruiseZ = (targetZ-p[2])/remaining;
+
+      [cruiseX,cruiseZ] = limit2(cruiseX,cruiseZ,15);
+
+      const axialSpeed = Math.max(80,-s.airspeed[1]);
+      const ratio = v.drag[0]/Math.max(20,v.drag[0]-v.drag[1]);
+
+      coastX = -ratio*(cruiseX-wind[0])/axialSpeed+
+        0.012*(vel[0]-cruiseX);
+
+      coastZ = -ratio*(cruiseZ-wind[2])/axialSpeed+
+        0.012*(vel[2]-cruiseZ);
+
+      [coastX,coastZ] = limit2(coastX,coastZ,0.19);
     }
 
-    let throttleCount = count;
+    const burnAge = this.lit ? s.time-this.lightTime : -1;
 
-    if (availableCount > 0 && this.burnTime > 1) {
-      throttleCount = availableCount;
-    }
+    const blend = this.lit ?
+      smooth((burnAge-(this.boost ? 0.24 : 0.17))/0.65) : 0;
 
-    const throttle = count > 0
-      ? clamp(
-          forceRequest /
-          (Math.max(1, throttleCount) * v.engine.thrust),
-          v.engine.min_throttle, 1
-        )
-      : 0.4;
+    noseX = coastX+(noseX-coastX)*blend;
+    noseZ = coastZ+(noseZ-coastZ)*blend;
 
-    this.enabled = engines.slice();
+    [noseX,noseZ] = limit2(noseX,noseZ,0.38);
 
-    const trimAlpha = dt / (0.19 + dt);
-
-    this.trim[0] += trimAlpha * (ex - this.trim[0]);
-    this.trim[1] += trimAlpha * (ez - this.trim[1]);
-
-    let tiltX = 0;
-    let tiltZ = 0;
-
-    // Steer with aerodynamic force during the booster coast.
-    // The ship instead commands its initial rotation to upright.
-    if (!this.ship) {
-      const coastGoal = limit2(
-        0.13 * (destX - p[0]),
-        0.13 * (destZ - p[2]),
-        19
-      );
-
-      const coastAX = 0.51 * (coastGoal[0] - u[0]);
-      const coastAZ = 0.51 * (coastGoal[1] - u[2]);
-
-      const b = dragScale * v.drag[0] / m;
-
-      const lift = Math.max(
-        4,
-        dragScale * (v.drag[0] - v.drag[1]) *
-        Math.max(0, -air[1]) / m
-      );
-
-      const coastTilt = limit2(
-        -(coastAX + b * air[0]) / lift,
-        -(coastAZ + b * air[2]) / lift,
-        0.17
-      );
-
-      tiltX = coastTilt[0];
-      tiltZ = coastTilt[1];
-    }
-
-    if (this.started) {
-      const trimSiteX =
-        this.trim[0] * bx[0] + this.trim[1] * bz[0];
-
-      const trimSiteZ =
-        this.trim[0] * bx[1] + this.trim[1] * bz[1];
-
-      const trimPosition = !this.abort
-        ? smooth((150 - h) / 90) * (this.pin - k)
-        : 0;
-
-      const errorX = destX - px - trimPosition * trimSiteX;
-      const errorZ = destZ - pz - trimPosition * trimSiteZ;
-
-      const distance = Math.hypot(errorX, errorZ);
-
-      const stoppingA = this.abort
-        ? 2.20
-        : (this.ship ? 1.65 : 1.90);
-
-      const positionGain = this.abort ? 0.34 : 0.325;
-
-      const desiredSpeed = Math.min(
-        this.abort ? 27 : 22,
-        stopSpeed(distance, stoppingA, positionGain)
-      );
-
-      const velocityFactor = desiredSpeed /
-                             Math.max(0.001, distance);
-
-      let goalVX = errorX * velocityFactor;
-      let goalVZ = errorZ * velocityFactor;
-
-      if (!this.abort && h < 440) {
-        const side = px * v.open_side[0] + pz * v.open_side[2];
-
-        const approach =
-          goalVX * v.open_side[0] + goalVZ * v.open_side[2];
-
-        const safeApproach =
-          -Math.sqrt(2 * 1.55 * Math.max(0, side + 3));
-
-        if (approach < safeApproach) {
-          goalVX += (safeApproach - approach) * v.open_side[0];
-          goalVZ += (safeApproach - approach) * v.open_side[2];
-        }
-      }
-
-      const velocityGain = this.abort ? 0.80 : 0.855;
-
-      let accelX = velocityGain * (goalVX - vx);
-      let accelZ = velocityGain * (goalVZ - vz);
-
-      const accelLimit = this.abort
-        ? 5.8
-        : (this.ship ? 5.4 : 7.6);
-
-      const accel = limit2(accelX, accelZ, accelLimit);
-
-      accelX = accel[0];
-      accelZ = accel[1];
-
-      // Invert the local lateral aerodynamic model. Accounting for
-      // the pressure-centre moment is important at high airspeed.
-      const pressureFactor = 1 + v.pressure_centre / v.com;
-
-      const bX = dragScale * v.drag[0] * pressureFactor / m;
-      const bY = dragScale * v.drag[1] / m;
-      const bZ = dragScale * v.drag[2] * pressureFactor / m;
-
-      const horizontalAirX = air[0] * bx[0] + air[2] * bx[1];
-      const horizontalAirZ = air[0] * bz[0] + air[2] * bz[1];
-
-      const desiredAX = accelX * bx[0] + accelZ * bx[1];
-      const desiredAZ = accelX * bz[0] + accelZ * bz[1];
-
-      const plannedThrust = Math.max(
-        7, G + prof.slope * prof.speed - airUp
-      );
-
-      const engineBlend = smooth((this.burnTime - 0.68) / 0.7);
-
-      const thrustAccel = Math.max(
-        6.8,
-        plannedThrust * (1 - engineBlend) +
-        engineBlend * (0.82 * T / m + 0.18 * plannedThrust)
-      );
-
-      const effX = Math.max(
-        0.36 * thrustAccel,
-        thrustAccel - (bX - bY) * Math.max(0, -air[1])
-      );
-
-      const effZ = Math.max(
-        0.36 * thrustAccel,
-        thrustAccel - (bZ - bY) * Math.max(0, -air[1])
-      );
-
-      const wantedX = (
-        desiredAX + bX * horizontalAirX +
-        thrustAccel * this.trim[0]
-      ) / effX;
-
-      const wantedZ = (
-        desiredAZ + bZ * horizontalAirZ +
-        thrustAccel * this.trim[1]
-      ) / effZ;
-
-      let poweredX = wantedX * bx[0] + wantedZ * bz[0];
-      let poweredZ = wantedX * bx[1] + wantedZ * bz[1];
-
-      let tiltLimit;
-
-      if (this.abort) {
-        const closing = smooth((range - 12) / 53);
-        const heightAllowance = smooth((h - 3) / 23);
-
-        tiltLimit = 0.115 +
-          0.265 * Math.max(closing, heightAllowance);
-
-        if (h < 5 && range < 30) tiltLimit = 0.13;
-      } else {
-        tiltLimit = 0.054 +
-          0.078 * smooth((h - 7) / 19) +
-          0.105 * smooth((h - 23) / 67) +
-          0.073 * smooth((h - 85) / 180);
-      }
-
-      const limited = limit2(poweredX, poweredZ, tiltLimit);
-
-      poweredX = limited[0];
-      poweredZ = limited[1];
-
-      const transition = this.ship
-        ? smooth((this.burnTime - 0.04) / 0.85) *
-          smooth((Y[1] - 0.55) / 0.37)
-        : smooth((this.burnTime - 0.15) / 0.85);
-
-      tiltX += transition * (poweredX - tiltX);
-      tiltZ += transition * (poweredZ - tiltZ);
-
-      // The final gust must not induce excessive angular velocity
-      // at the catch pins, especially on the longer booster.
-      if (!this.abort && h < 26) {
-        const rate = 0.027 + 0.105 * smooth((h - 6) / 20);
-
-        const delta = limit2(
-          tiltX - this.lastTilt[0],
-          tiltZ - this.lastTilt[1],
-          rate * dt
-        );
-
-        tiltX = this.lastTilt[0] + delta[0];
-        tiltZ = this.lastTilt[1] + delta[1];
-
-        const absoluteLimit =
-          0.055 + 0.10 * smooth((h - 5) / 21);
-
-        const lastLimit = limit2(tiltX, tiltZ, absoluteLimit);
-
-        tiltX = lastLimit[0];
-        tiltZ = lastLimit[1];
-      }
-    }
-
-    this.lastTilt = [tiltX, tiltZ];
-
-    const horizontalTilt2 = tiltX * tiltX + tiltZ * tiltZ;
-
-    const wantedY = [
-      tiltX,
-      Math.sqrt(Math.max(0.01, 1 - horizontalTilt2)),
-      tiltZ
+    const desired = [
+      noseX,
+      Math.sqrt(Math.max(0.01,1-noseX*noseX-noseZ*noseZ)),
+      noseZ
     ];
 
-    // Tangent-plane attitude error, valid throughout the ship flip.
-    const cosine = clamp(dot(Y, wantedY), -1, 1);
-    const angle = Math.acos(cosine);
-    const sine = Math.sqrt(Math.max(0, 1 - cosine * cosine));
-
-    const angleScale = sine > 0.00001 ? angle / sine : 1;
-
-    const errorX = dot(X, wantedY) * angleScale;
-    const errorZ = dot(Z, wantedY) * angleScale;
-
-    const spinX = dot(w, X);
-    const spinY = dot(w, Y);
-    const spinZ = dot(w, Z);
-
-    const rateX = -spinZ;
-    const rateZ = spinX;
-
-    const gimbalAccel = T * v.com * Math.sin(0.212) / I;
-    const finAccel = finAuthority / I;
-
-    const angularBrake = Math.max(
-      0.008, 0.53 * gimbalAccel + 0.65 * finAccel
+    const angular = this.attitudeControl(
+      s,desired,force,tx,tz,aero,q,mass,dt
     );
-
-    const angularGain = 2.16;
-
-    const desiredRate = Math.min(
-      this.ship ? 1.05 : 0.68,
-      stopSpeed(angle, angularBrake, angularGain)
-    );
-
-    const factor = desiredRate / Math.max(0.000001, angle);
-    const rateGain = 7.05;
-
-    let alphaX = rateGain * (errorX * factor - rateX);
-    let alphaZ = rateGain * (errorZ * factor - rateZ);
-
-    alphaX -= (Ir / I) * spinY * spinX;
-    alphaZ -= (Ir / I) * spinY * spinZ;
-
-    // Cancel measured engine imbalance and aerodynamic torque.
-    const requiredX =
-      I * alphaX - v.pressure_centre * Fx + momentX;
-
-    const requiredZ =
-      I * alphaZ - v.pressure_centre * Fz + momentZ;
-
-    let gx = 0, gz = 0;
-
-    if (T > 5000) {
-      const scale = T * v.com;
-
-      gx = -Math.asin(clamp(requiredX / scale, -0.55, 0.55));
-      gz = -Math.asin(clamp(requiredZ / scale, -0.55, 0.55));
-
-      const maxGimbal = Math.min(
-        v.engine.gimbal,
-        0.213 + 0.048 * smooth((angle - 0.12) / 0.3)
-      );
-
-      const limited = limit2(gx, gz, maxGimbal);
-
-      gx = limited[0];
-      gz = limited[1];
-    }
-
-    // Predict actuator slew; fins supply the moment that the
-    // gimbal cannot supply during this integration interval.
-    const gStep = limit2(
-      gx - gy[0], gz - gy[1], v.engine.gimbal_rate * dt
-    );
-
-    const actualGX = gy[0] + gStep[0];
-    const actualGZ = gy[1] + gStep[1];
-
-    const residualX =
-      requiredX + T * v.com * Math.sin(actualGX);
-
-    const residualZ =
-      requiredZ + T * v.com * Math.sin(actualGZ);
-
-    let finX = 0, finZ = 0;
-
-    if (finAuthority > 1) {
-      finX = clamp(residualZ / finAuthority, -1, 1);
-      finZ = clamp(-residualX / finAuthority, -1, 1);
-    }
-
-    const rollAuthority = 0.3 * finAuthority + 0.05 * T;
-
-    const finY = rollAuthority > 1
-      ? clamp(-4.3 * spinY * Ir / rollAuthority, -1, 1)
-      : 0;
 
     return {
-      engines,
-      throttle,
-      gimbal: [gx, gz],
-      fins: [finX, finY, finZ]
+      engines:this.want.slice(),
+      throttle:clamp(throttle,v.engine.min_throttle,1),
+      gimbal:angular.gimbal,
+      fins:angular.fins
     };
   }
 }
