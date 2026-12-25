@@ -36,9 +36,10 @@ input[type=range]{flex:1 1 240px;height:44px;accent-color:#fff}
 #d-now{display:grid;grid-template-columns:176px 1fr;gap:14px;align-items:center}#d-cluster{width:176px;display:block;touch-action:manipulation}
 #desk h2{font-size:22px;line-height:1.15;margin:0 0 6px}#d-help{margin:0;color:var(--dim);font-size:15px;line-height:1.35}
 .hit{fill:#fff0;cursor:pointer}.hit[role=button]:hover{fill:#ff7a4555;stroke:#ff7a45;stroke-width:1.5}.hit:focus-visible{outline:none;stroke:#fff;stroke-width:2}
-#d-start{display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:14px;color:var(--dim)}#d-start b{color:#fff;float:right;font-weight:600}
-#d-line{position:relative;flex:1;min-height:250px;}#d-rail,#d-rail svg{position:absolute;inset:0}#d-rail text{font:13px Barlow,sans-serif;fill:#cfdadc}#d-rail .soft{fill:var(--dim)}
-.chip{position:absolute;left:98px;right:0;height:54px;margin-top:-27px;display:flex;gap:10px;align-items:center;background:#1c292c;border:1px solid var(--line);border-radius:4px;padding:3px 10px 3px 4px;text-align:left;font-weight:400}.chip.on,.chip.on:hover{border-color:#ff7a45;background:#2b2a28;color:#fff}
+#d-more{display:flex;flex-wrap:wrap;gap:6px}#d-more button{font-size:14px;padding:6px 8px;min-height:40px}#d-more button:disabled{opacity:.4;cursor:default}
+#d-start{display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:14px;color:var(--dim)}#d-start output{color:#fff;float:right}#d-start input{width:100%;height:28px;display:block}
+#d-line{position:relative;flex:1;min-height:250px;touch-action:none;cursor:copy;user-select:none}#d-rail,#d-rail svg{position:absolute;inset:0}#d-rail text{font:13px Barlow,sans-serif;fill:#cfdadc}#d-rail .soft{fill:var(--dim)}
+.chip{position:absolute;left:98px;right:0;height:54px;margin-top:-27px;display:flex;gap:10px;align-items:center;background:#1c292c;border:1px solid var(--line);border-radius:4px;padding:3px 10px 3px 4px;cursor:grab;touch-action:none}.chip.on{border-color:#ff7a45;background:#2b2a28}.chip:active{cursor:grabbing}
 .chip svg{width:46px;flex:none}.chip span{font-size:14px;line-height:1.2;overflow:hidden}.chip b{display:block;font:17px/1.1 var(--num)}
 .ride{position:absolute;left:54px;width:6px;height:20px;margin-top:-20px;border-radius:3px 3px 1px 1px;background:#fff;box-shadow:0 0 0 2px #111c1f;pointer-events:none}#d-b{left:72px;background:#111c1f;border:1.5px solid #fff}
 @media (max-width:1180px){#show{grid-template-columns:1fr}#under{grid-row:2;padding-bottom:14px}#desk{height:auto;border-left:0;border-top:1px solid var(--line)}#d-line{flex:none;height:440px}}

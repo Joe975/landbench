@@ -1,3 +1,4 @@
+import { flown } from "./live.js";
 import { desk, cluster } from "./desk.js";
 const $ = (id) => document.getElementById(id), esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const still = matchMedia("(prefers-reduced-motion:reduce)").matches;
@@ -31,8 +32,8 @@ const START = (D) => {
     }
     long = Math.max(...feeds.map((f) => (f.flight.rows.length - 1) * 0.25)) + 4; $("time").max = long; now = Math.min(now, long);
     $("d-out").innerHTML = feeds.map((f) => `<b>${esc(name[f.id])}:</b> ${esc(f.flight.reason.charAt(0).toLowerCase() + f.flight.reason.slice(1).split(/[:,]/)[0])}, ${f.flight.points} points`).join("<br>");
-    $("sub").textContent = `${title[R.scenario]}, ${R.stage}`; panel.lit(feeds[0].flight.log.find((l) => l[1] === "ignition")?.[2]);
-    $("what").textContent = `Wind ${Math.round(R.wind.speed * 3.6)} km/h, fuel ${Math.round(R.fuel * 100)}% of normal. The code is not told what will go wrong.`;
+    $("sub").textContent = `${R.own ? "Your own landing" : title[R.scenario]}, ${R.stage}`; panel.lit(feeds[0].flight.log.find((l) => l[1] === "ignition")?.[2]);
+    $("what").textContent = (R.own ? "Flown just now in your browser, by the code each model was scored on. " : "") + `Wind ${Math.round(R.wind.speed * 3.6)} km/h, fuel ${Math.round(R.fuel * 100)}% of normal. The code is not told what will go wrong.`;
   };
   const set = (d, share, text) => { d.g.setAttribute("stroke-dasharray", `${clamp(share, 0, 1) * 100} 200`); if (d.n) d.n.textContent = text; };
   let half = 330; const RAD = 760, LANE = [26, 52], arcAt = (lane, dx) => { const r = RAD - (LANE[lane] - LANE[0]), a = dx / r; return [r * Math.sin(a), LANE[0] + RAD - r * Math.cos(a), a]; };
@@ -66,11 +67,24 @@ const START = (D) => {
   const label = () => { $("play").textContent = playing ? "Pause" : now >= long ? "Replay" : "Play"; };
   const tick = (t) => { if (!playing) return; now = Math.min(now + (clamp(t - before, 0, 100) / 1000) * rate, long); before = t; draw(); if (now >= long) { playing = false; label(); } else requestAnimationFrame(tick); };
   const go = () => { playing = true; before = performance.now(); label(); requestAnimationFrame(tick); };
-  // The other stage: the same trouble, if there is such a landing.
-  const panel = desk((stage) => watch(D.replays.findIndex((r) => r.stage === stage && r.scenario === R.scenario)));
-  for (const f of feeds) { const s = f.box.querySelector("select"); s.innerHTML = models.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join(""); s.addEventListener("change", () => { f.id = s.value; load(); draw(); mark(); }); }
-  $("pick").innerHTML = D.replays.map((r, i) => `<option value="${i}">${esc(title[r.scenario])}, ${r.stage}</option>`).join("");
-  const watch = (i) => { $("pick").value = i; R = D.replays[i]; now = 0; panel.set(R); load(); draw(); if (!playing) go(); };
+  // Whatever is set on the desk is flown at once by the models in both feeds, and shown from three seconds before it matters.
+  let flying = null;
+  const fly = async (trial, at) => {
+    flying?.abort(); const { signal } = (flying = new AbortController()), flights = R.trial === trial ? R.flights : {};
+    playing = false; label(); $("d-out").textContent = "Flying it now";
+    try { await Promise.all([...new Set(feeds.map((f) => f.id))].filter((id) => !flights[id]).map(async (id) => { const flight = await flown(id, trial, signal); if (!signal.aborted) flights[id] = flight; })); }
+    catch (error) { if (!signal.aborted) { console.error(error); $("d-out").textContent = "This browser could not fly it: " + error.message; } return; }
+    if (signal.aborted) return;
+    R = { own: true, trial, seed: trial.seed, stage: trial.stage, events: trial.events, wind: trial.wind, fuel: trial.fuel, flights }; $("pick").value = "own";
+    if (at !== undefined) { const reach = flights[feeds[0].id].rows.findIndex((r) => r[2] - (trial.stage === "booster" ? 63.7 : 89.9) <= (at ?? 1e9)); now = at === null ? 0 : Math.max((reach < 0 ? 0 : reach) * 0.25 - 3, 0); }
+    load(); draw(); go();
+  };
+  const panel = desk(({ stage, events, wind, fuel, at }) => fly({ landbench: 1, name: "Your own landing", stage, seed: R.seed ?? 42, fuel, wind: { speed: wind, from: R.wind.from }, events }, at));
+  /** Show the feeds as they are now set. A landing of your own may still have to be flown. */
+  const swapped = () => { mark(); if (R.own) fly(R.trial); else { load(); draw(); if (!playing) go(); } };
+  for (const f of feeds) { const s = f.box.querySelector("select"); s.innerHTML = models.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join(""); s.addEventListener("change", () => { f.id = s.value; swapped(); }); }
+  $("pick").innerHTML = D.replays.map((r, i) => `<option value="${i}">${esc(title[r.scenario])}, ${r.stage}</option>`).join("") + '<option value="own" disabled>Your own landing</option>';
+  const watch = (i) => { flying?.abort(); $("pick").value = i; R = D.replays[i]; now = 0; panel.set(R); load(); draw(); if (!playing) go(); };
   $("pick").addEventListener("change", (e) => watch(+e.target.value));
   $("play").addEventListener("click", () => { if (playing) { playing = false; label(); return; } if (now >= long) now = 0; go(); });
   $("rate").addEventListener("click", () => { rate = { 1: 2, 2: 4, 4: 1 }[rate]; $("rate").textContent = rate + "x"; });
@@ -87,7 +101,7 @@ const START = (D) => {
   $("lead").addEventListener("click", (ev) => {
     const id = ev.target.closest("button")?.closest("tr")?.dataset.id; if (!id) return;
     feeds[0].id = id; feeds[1].id = rival(id);
-    now = 0; load(); draw(); mark(); $("replay").scrollIntoView({ behavior: still ? "auto" : "smooth" }); if (!playing) go();
+    now = 0; $("replay").scrollIntoView({ behavior: still ? "auto" : "smooth" }); swapped();
   });
   mark();
   const dot = (p, r, k, n, w) => { const [x, y] = on(r, (TAU * (k + 0.5)) / n).split(","); return p.o === "caught" ? `<circle cx="${x}" cy="${y}" r="${w}" fill="#fff"/>` : p.o === "down" ? `<circle cx="${x}" cy="${y}" r="${w}" fill="#5cc8ff"/>` : `<circle cx="${x}" cy="${y}" r="${w - 1}" fill="none" stroke="#ff7a45" stroke-opacity=".8" stroke-width="1.3"/>`; };

@@ -43,13 +43,16 @@ out the cost. Everything is saved as it happens: what was asked, each reply, eac
 
 ## The site
 
-`site/` is plain files with no build step. `.github/workflows/site.yml` copies `sim/` in beside them, for the
-shape of the vehicle. `site/data.json` comes from `bin/results.js`.
+`site/` is plain files with no build step. `.github/workflows/site.yml` copies `sim/` in beside them, so the
+fault desk flies the bench's own sim in the page. `site/data.json` comes from `bin/results.js`.
 
 - Scores and flight paths come from the hidden landings. Their seeds, wind and events are left out.
 - The twelve landings to watch come from a public set (`salt: "show"`), flown for each model in the sandbox.
-- The site is about models (Joe's call): `controllers/` is not on it. Nothing is flown in the page. The desk shows what goes wrong in the
-  landing being watched. The version that flew landings a visitor set up is in Git at `b74e37a`.
+- The site is about models (Joe's call): `controllers/` is not on it.
+- The fault desk flies the code each model was scored on, from `site/code/`. `site/cage.js` keeps it in a worker, inside a frame with no origin
+  and no network. A copy of the sim flies with it in there and only the commands come out; the page flies those again with its own sim, so the
+  code cannot touch the result. A message for every step took Safari's engine 20 seconds a landing. Code that is quiet for 5 seconds is cut off. A browser may round a sine differently
+  from the bench, so a close landing can end differently there: of 96 saved landings, 95 end the same in Chromium, 93 in WebKit, 92 in Firefox.
 
 ## Not done
 

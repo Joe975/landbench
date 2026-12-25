@@ -89,7 +89,7 @@ function paint(canvas, flight, stage, front, now) {
   const X = front ? m[1] : m[0], Y = m[2], nx = front ? m[5] : m[3], ny = m[4], n = Math.hypot(nx, ny) || 1, ux = nx / n, uy = ny / n;
   const speed = done ? 0 : Math.hypot(...[0, 1, 2].map((j) => (B[j] - A[j]) / 0.25));
   // The camera follows the stage, then settles on the tower. The overlay hides the bottom of the picture on a wide screen.
-  const wide = innerWidth > 900, hidden = wide ? 190 : 0, view = H - hidden, near = clamp(1 - (Y - 90) / 330, 0, 1), span = mix(150, stage === "booster" ? 192 : 200, near), s = view / span;
+  const wide = innerWidth > 900, hidden = wide ? 190 : 0, view = Math.max(H - hidden, 1), near = clamp(1 - (Y - 90) / 330, 0, 1), span = mix(150, stage === "booster" ? 192 : 200, near), s = view / span;
   const settle = near * near * (3 - 2 * near), room = (W / s) * 0.3, cy = Math.max(Y + 24, span * 0.5 - 8);
   let cx = mix(X, front ? 0 : TOWER * 0.42, settle); cx = clamp(cx, X - room, X + room);
   const shake = !done && m[7] > 0.3 ? Math.min(m[7] / 30, 1) * 0.7 : 0;

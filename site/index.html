@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LandBench: models write the code, a simulator lands the rocket</title>
 <link rel="icon" href="data:,">
-<meta name="description" content="A benchmark of rocket landing code written by language models. See the scores and watch each model's code fly.">
+<meta name="description" content="A benchmark of rocket landing code written by language models. See the scores, watch each model's code fly, and set up faults of your own.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Share+Tech&display=swap">
 <link rel="stylesheet" href="look.css">
 </head><body>
@@ -23,10 +23,11 @@
       <div class="pod" id="p1"></div>
     </div>
   </div>
-  <aside id="desk" aria-label="What goes wrong">
+  <aside id="desk" aria-label="Set what goes wrong">
     <div class="row"><div id="d-stage" class="two" role="group" aria-label="Stage"><button data-s="booster">Booster</button><button data-s="ship">Ship</button></div></div>
-    <div id="d-now"><svg id="d-cluster" viewBox="0 0 120 120" role="img" aria-label="The engines, from below"></svg><div><h2 id="d-title"></h2><p id="d-help"></p></div></div>
-    <div id="d-start"><span>Wind <b id="d-wind"></b></span><span>Fuel <b id="d-fuel"></b></span></div>
+    <div id="d-now"><svg id="d-cluster" viewBox="0 0 120 120" role="group" aria-label="Engines"></svg><div><h2 id="d-title"></h2><p id="d-help"></p></div></div>
+    <div id="d-more"></div>
+    <div id="d-start"><label>Wind <output id="d-wind-n"></output><input id="d-wind" type="range" min="0" max="72"></label><label>Fuel <output id="d-fuel-n"></output><input id="d-fuel" type="range" min="35" max="120"></label></div>
     <div id="d-line"><div id="d-rail"></div><div id="d-chips"></div></div>
     <p id="d-out" aria-live="polite"></p>
   </aside>

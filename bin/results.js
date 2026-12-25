@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Everything the site shows, from the saved runs: node bin/results.js --salt-file=official.txt run-folder...
 // Scores and paths come from the hidden landings, without their seeds, wind or events. The landings you can watch are another, public, set.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fly } from "../sim/fly.js";
@@ -13,6 +13,8 @@ import { Controller as Autopilot } from "../controllers/autopilot.js";
 const NAMES = { "claude-haiku-5-5": "Claude Haiku 5.5", "claude-sonnet-5-6": "Claude Sonnet 5.6", "claude-opus-5-6": "Claude Opus 5.6",
   "gpt-6-luna": "GPT-6 Luna", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.3-astra": "GPT-6.3 Astra", "gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-4-neon": "Gemini 4 Neon" };
 const SHOWN = ["fair", "wind", "engine-out", "late-gust", "low-fuel", "abort"];
+
+const CODE = fileURLToPath(new URL("../site/code/", import.meta.url));
 
 /** The public landings that can be watched are picked from these. */
 export const show = () => trials({ each: 8, salt: "show" }).filter((f) => SHOWN.includes(f.scenario));
@@ -39,10 +41,14 @@ async function main(args) {
   const open = show(), read = (file) => JSON.parse(readFileSync(file, "utf8"));
   const entries = [];
   const pending = [];
+  mkdirSync(CODE, { recursive: true });
   for (const run of runs) {
     const file = join(run, "run.json"), id = basename(run).replace(/-[a-z]$/, ""), info = existsSync(file) ? read(file) : { model: NAMES[id] ? id : `claude-${id}` }, name = NAMES[info.model] ?? info.model;
     if (!info.final) { pending.push(name); continue; }
-    const { first, final, turns } = info, results = await flyContained(open.map((f) => f.trial), readFileSync(join(run, `${final.turn}.js`), "utf8"), { groups: 6, tape: true });
+    const { first, final, turns } = info, code = readFileSync(join(run, `${final.turn}.js`), "utf8"), results = await flyContained(open.map((f) => f.trial), code, { groups: 6, tape: true });
+    // Published as it was scored: the page flies it on landings a visitor sets up.
+    if (code.includes(salt)) throw new Error("The salt is in the code");
+    writeFileSync(join(CODE, `${info.model}.js`), code);
     entries.push({
       id: info.model, name, flights: read(join(run, `${final.turn === first.turn ? "first" : "final"}-flights.json`)), shown: open.map((f, i) => ({ ...f, result: results[i] })),
       run: { effort: info.effort, dollars: info.dollars, first: first.score, scored_turn: final.turn, turns: turns.map((t) => ({ turn: t.turn, practice: t.practice ?? null })) },

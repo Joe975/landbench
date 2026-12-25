@@ -44,17 +44,18 @@
   Sonnet's first version earned 100 of 100 in practice, so practice ended there. It is perfect on six scenarios for the booster and four for the ship.
   It loses its points on aborts (30 and 0), the booster losing two engines beside the tower (0), and the ship on low fuel (15).
   Aborts split the models: the GPT and Gemini ones except Astra (71 and 75) score 10 or less. Neon and Hydrogen are caught most often.
-  Luna used all ten rounds; its best practice was 55, in round 8. The cap was $12 for everyone but Sonnet and Haiku.
-  Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its cost cap.
+  Luna used all ten rounds; its best practice was 55, in round 8.
+  Haiku spent its first reply thinking and wrote no code. It stopped after round 7, at its $0.85 cost cap. Opus, GPT and Gemini had $12.
 
 ## Next
 
 - [ ] Three told trials are too easy for a strong model: practice was perfect at once. Decide whether that is fine (the score is then a
   first try) or practice should be harder.
-- [ ] Run Haiku again with the $12 cap the others had. Its $1 cap stopped it after 7 rounds.
-- [ ] Joe to decide: may visitors fly the models' code in their own browsers? That would bring back setting up your own faults.
+- [ ] Run Haiku again with the $12 cap the others had. Its $0.85 cap stopped it after 7 rounds.
 - [ ] Settle the catch limits, then the full set of models, three runs each.
-- [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table and the landings are live, models only.
+- [ ] With the next version of the sim: round the engine positions in `sim/craft.js`. Their last digit differs between browsers and the bench, and
+  Opus's code picks between engine pairs that tie exactly, so it can light another pair there. It changes scores, so fly everyone again.
+- [ ] The rest of the site: Copy trial, Copy link, Submit, and the Godot scene playing tapes. The table, the landings and the fault desk are live, models only.
 - [ ] The GitHub issue form, and the Action that checks a trial and flies every saved controller through it.
 - [ ] VR: the PC game opens trials and tapes. Then WebXR, measured on a Quest.
 

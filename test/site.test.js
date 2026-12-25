@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { show } from "../bin/results.js";
-import { fly } from "../sim/fly.js";
+import { fly, Flight } from "../sim/fly.js";
+import { brief } from "../sim/craft.js";
+import { parts, pilot, SANDBOX, POLICY } from "../site/cage.js";
 import { Controller as Autopilot } from "../controllers/autopilot.js";
 
 const data = JSON.parse(readFileSync(new URL("../site/data.json", import.meta.url), "utf8"));
@@ -26,6 +28,29 @@ test("the landings you can watch are public ones, and the sim still flies them t
 });
 
 test("the site is about models: our own controllers are not on it", () => {
-  const files = ["index.html", "page.js", "desk.js", "look.css", "scene.js", "data.json"].map((f) => readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8")).join("\n");
+  const files = ["index.html", "page.js", "desk.js", "live.js", "cage.js", "look.css", "scene.js", "data.json"].map((f) => readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8")).join("\n");
   assert.doesNotMatch(files, /autopilot|simple controller|reference/i);
+});
+
+test("flown through questions and answers, a landing ends as it does on the bench", async () => {
+  const { trial } = show().find((f) => f.scenario === "engine-out" && f.trial.stage === "ship"), wire = (v) => JSON.parse(JSON.stringify(v));
+  let controller, asked = 0;
+  const start = async (about) => { controller = new Autopilot(wire(about)); return { command: null }; };
+  const ask = async (sensors) => { asked += 1; return { command: wire(controller.step(wire(sensors))) }; };
+  assert.deepEqual(await pilot(new Flight(trial), brief(trial.stage), { start, ask }), fly(trial, Autopilot));
+  // Code that goes quiet is asked once more and no further, and the landing still ends.
+  const before = asked, hung = await pilot(new Flight(trial), brief(trial.stage), { start, ask: async (s) => (asked - before < 100 ? ask(s) : (asked += 1, null)) });
+  assert.equal(asked - before, 101); assert.match(hung.faults.first, /stopped answering/);
+});
+
+test("the copy of the sim that goes in with the code is whole", async () => {
+  const files = await parts(async (name) => readFileSync(new URL(`../sim/${name}.js`, import.meta.url), "utf8"));
+  for (const [name, text] of Object.entries(files)) for (const [, from] of text.matchAll(/^(?:import|export) [^;]*? from (".*?");/gm)) assert.ok(from.slice(3, -4) in files, `${name} needs ${from}`);
+  assert.ok(files.fly && files.body && files.craft);
+});
+
+test("a visitor's browser keeps a model's code locked in, and has the code of every model", () => {
+  assert.equal(SANDBOX, "allow-scripts", "anything more lets the code reach the page");
+  assert.equal(POLICY, "default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:", "anything more lets the code reach the network");
+  for (const { id } of data.entries) assert.ok(existsSync(new URL(`../site/code/${id}.js`, import.meta.url)), id);
 });
